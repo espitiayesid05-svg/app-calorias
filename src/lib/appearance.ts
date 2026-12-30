@@ -3,7 +3,8 @@ function sanitizeLabel(value: unknown, max = 40): string {
   return value.replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, max);
 }
 
-export const THEME_IDS = ["arena", "bosque", "oceano", "atardecer", "lavanda", "tinta"] as const;
+export const THEME_IDS = ["calle", "neon", "metro", "arena", "bosque", "oceano", "atardecer", "lavanda", "tinta"] as const;
+export const URBAN_THEMES = ["calle", "neon", "metro"] as const;
 export const MODE_IDS = ["claro", "oscuro", "automatico"] as const;
 export const FONT_IDS = ["sistema", "source-sans", "literata", "nunito", "ibm-plex", "fraunces", "atkinson", "lexend"] as const;
 export const TEXT_SIZE_IDS = ["pequeno", "normal", "grande", "muy-grande"] as const;
@@ -47,6 +48,9 @@ export interface Palette {
 }
 
 export const THEME_LABELS: Record<ThemeId, string> = {
+  calle: "Calle",
+  neon: "Neón",
+  metro: "Metro",
   arena: "Arena",
   bosque: "Bosque",
   oceano: "Océano",
@@ -92,18 +96,160 @@ export const TEXT_SIZE_PX: Record<TextSizeId, string> = {
 };
 
 export const DEFAULT_APPEARANCE: Appearance = {
-  theme: "arena",
-  colorMode: "automatico",
+  theme: "calle",
+  colorMode: "oscuro",
   accentColor: "",
-  typeface: "sistema",
+  typeface: "atkinson",
   textSize: "normal",
   displayName: "",
   reduceMotion: false,
 };
 
+export function isUrbanTheme(theme: ThemeId): boolean {
+  return (URBAN_THEMES as readonly string[]).includes(theme);
+}
+
 const STORAGE_KEY = "mi-plato-apariencia";
 
 export const PALETTES: Record<ThemeId, { light: Palette; dark: Palette }> = {
+  calle: {
+    light: {
+      bg: "#e7e4db",
+      card: "#f6f4ee",
+      ink: "#171914",
+      muted: "#3d4238",
+      line: "#cfcabe",
+      accent: "#3f6d12",
+      accentDark: "#2c4e0c",
+      green: "#1f6a38",
+      greenSoft: "#e3f3e7",
+      bar: "#d9d5c8",
+      macro: "#eeece4",
+      btnSecondary: "#e4e0d4",
+      iconBtn: "#e4e0d4",
+      inputBg: "#ffffff",
+      navBg: "rgba(231, 228, 219, 0.94)",
+      noticeBg: "#eef3d8",
+      noticeInk: "#243016",
+      chip: "#dde8c4",
+      danger: "#9d2b2b",
+      shadow: "0 10px 30px rgba(23, 25, 20, 0.1)",
+    },
+    dark: {
+      bg: "#161816",
+      card: "#222622",
+      ink: "#f3f0e6",
+      muted: "#c9c3b4",
+      line: "#3a4038",
+      accent: "#c8f542",
+      accentDark: "#e4ff8a",
+      green: "#8dff6a",
+      greenSoft: "#1d3320",
+      bar: "#2c322c",
+      macro: "#2a2f2a",
+      btnSecondary: "#2c322c",
+      iconBtn: "#2c322c",
+      inputBg: "#1b1e1b",
+      navBg: "rgba(22, 24, 22, 0.94)",
+      noticeBg: "#2a3024",
+      noticeInk: "#eef6d8",
+      chip: "#343c30",
+      danger: "#ffb4b4",
+      shadow: "0 10px 30px rgba(0, 0, 0, 0.4)",
+    },
+  },
+  neon: {
+    light: {
+      bg: "#e8eef4",
+      card: "#f7fbff",
+      ink: "#12161c",
+      muted: "#3a4654",
+      line: "#c9d5e2",
+      accent: "#0b6f86",
+      accentDark: "#085566",
+      green: "#1f6a38",
+      greenSoft: "#e3f3e7",
+      bar: "#d5e2ec",
+      macro: "#eaf2f8",
+      btnSecondary: "#dce8f0",
+      iconBtn: "#dce8f0",
+      inputBg: "#ffffff",
+      navBg: "rgba(232, 238, 244, 0.94)",
+      noticeBg: "#e4f6fb",
+      noticeInk: "#123844",
+      chip: "#d3eef5",
+      danger: "#9d2b2b",
+      shadow: "0 10px 30px rgba(18, 22, 28, 0.1)",
+    },
+    dark: {
+      bg: "#10131a",
+      card: "#1a1f2a",
+      ink: "#f2f7fb",
+      muted: "#b7c6d4",
+      line: "#314052",
+      accent: "#3df0ff",
+      accentDark: "#9af7ff",
+      green: "#8dff6a",
+      greenSoft: "#1d3320",
+      bar: "#243040",
+      macro: "#1e2633",
+      btnSecondary: "#243040",
+      iconBtn: "#243040",
+      inputBg: "#141922",
+      navBg: "rgba(16, 19, 26, 0.94)",
+      noticeBg: "#1c2c38",
+      noticeInk: "#d7f7ff",
+      chip: "#243848",
+      danger: "#ffb4b4",
+      shadow: "0 10px 30px rgba(0, 0, 0, 0.4)",
+    },
+  },
+  metro: {
+    light: {
+      bg: "#f3ebe3",
+      card: "#fff8f2",
+      ink: "#1c1612",
+      muted: "#4a3d34",
+      line: "#e0d0c2",
+      accent: "#b84312",
+      accentDark: "#8a320c",
+      green: "#1f6a38",
+      greenSoft: "#e3f3e7",
+      bar: "#ead9cc",
+      macro: "#f6eee6",
+      btnSecondary: "#f0e2d6",
+      iconBtn: "#f0e2d6",
+      inputBg: "#ffffff",
+      navBg: "rgba(243, 235, 227, 0.94)",
+      noticeBg: "#ffe8d8",
+      noticeInk: "#4a2818",
+      chip: "#f6dccb",
+      danger: "#9d2b2b",
+      shadow: "0 10px 30px rgba(28, 22, 18, 0.1)",
+    },
+    dark: {
+      bg: "#1a1613",
+      card: "#26201b",
+      ink: "#f7efe8",
+      muted: "#d2c2b4",
+      line: "#46382e",
+      accent: "#ff7a3a",
+      accentDark: "#ffb089",
+      green: "#8dff6a",
+      greenSoft: "#1d3320",
+      bar: "#342820",
+      macro: "#2c241e",
+      btnSecondary: "#342820",
+      iconBtn: "#342820",
+      inputBg: "#201a16",
+      navBg: "rgba(26, 22, 19, 0.94)",
+      noticeBg: "#3a281e",
+      noticeInk: "#ffe0cc",
+      chip: "#4a3226",
+      danger: "#ffb4b4",
+      shadow: "0 10px 30px rgba(0, 0, 0, 0.4)",
+    },
+  },
   arena: {
     light: {
       bg: "#fff6ec",
@@ -479,6 +625,7 @@ export function applyAppearance(appearance: Appearance, root: HTMLElement = docu
   root.dataset.mode = resolved;
   root.dataset.font = appearance.typeface;
   root.dataset.text = appearance.textSize;
+  root.dataset.urban = isUrbanTheme(appearance.theme) ? "true" : "false";
   root.dataset.reduceMotion = motionEnabled(appearance) ? "false" : "true";
   root.style.setProperty("--bg", palette.bg);
   root.style.setProperty("--card", palette.card);
@@ -502,6 +649,10 @@ export function applyAppearance(appearance: Appearance, root: HTMLElement = docu
   root.style.setProperty("--danger", palette.danger);
   root.style.setProperty("--shadow", palette.shadow);
   root.style.setProperty("--font", FONT_STACKS[appearance.typeface]);
+  root.style.setProperty(
+    "--display-font",
+    isUrbanTheme(appearance.theme) ? '"Permanent Marker", "Bungee", sans-serif' : FONT_STACKS[appearance.typeface],
+  );
   root.style.setProperty("--text-size", TEXT_SIZE_PX[appearance.textSize]);
   const themeColor = document.querySelector('meta[name="theme-color"]');
   if (themeColor) themeColor.setAttribute("content", accent);

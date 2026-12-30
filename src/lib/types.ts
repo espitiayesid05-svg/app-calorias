@@ -58,7 +58,7 @@ export interface Recipe {
   referenceId?: string;
 }
 
-export type ThemeId = "arena" | "bosque" | "oceano" | "atardecer" | "lavanda" | "tinta";
+export type ThemeId = "calle" | "neon" | "metro" | "arena" | "bosque" | "oceano" | "atardecer" | "lavanda" | "tinta";
 export type ColorMode = "claro" | "oscuro" | "automatico";
 export type FontId = "sistema" | "source-sans" | "literata" | "nunito" | "ibm-plex" | "fraunces" | "atkinson" | "lexend";
 export type TextSizeId = "pequeno" | "normal" | "grande" | "muy-grande";
@@ -113,10 +113,10 @@ export const DEFAULT_SETTINGS: Settings = {
   geminiKey: "",
   photoConsent: false,
   privacyAccepted: false,
-  theme: "arena",
-  colorMode: "automatico",
+  theme: "calle",
+  colorMode: "oscuro",
   accentColor: "",
-  typeface: "sistema",
+  typeface: "atkinson",
   textSize: "normal",
   displayName: "",
   reduceMotion: false,

@@ -17,7 +17,7 @@ Aplicación web para registrar comidas, calorías y macros. Está pensada para u
 - La foto del plato solo propone nombres de alimentos. Tú confirmas cada uno y escribes los gramos. La app no muestra calorías estimadas por la foto.
 - Funciona sin internet después de la primera carga, salvo la foto, el código de barras y la búsqueda de productos.
 - Exporta e importa una copia cifrada. La clave de la foto no va en la copia.
-- En **Más → Apariencia** puedes elegir tema, modo claro u oscuro, acento, tipografía, tamaño del texto, el nombre del encabezado y si se reducen las animaciones. Las letras van incluidas en la app y funcionan sin internet.
+- En **Más → Apariencia** puedes elegir tema, modo claro u oscuro, acento, tipografía, tamaño del texto, el nombre del encabezado y si se reducen las animaciones. El aspecto inicial es urbano, con muro oscuro y letra de marcador en los títulos. Siguen disponibles los temas anteriores. Las letras y el arte van incluidos en la app y funcionan sin internet.
 
 ## Privacidad
 

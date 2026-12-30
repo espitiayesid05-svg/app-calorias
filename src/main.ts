@@ -246,10 +246,29 @@ function releaseCamera(): void {
   cameraStream = null;
 }
 
+function wallArt(): string {
+  return `<div class="wall-art" aria-hidden="true">
+    <span class="spray spray-a"></span>
+    <span class="spray spray-b"></span>
+    <span class="drip drip-a"></span>
+    <span class="drip drip-b"></span>
+    <img class="tag" src="${appUrl("art/tag-fresco.svg")}" alt="" />
+    <img class="sticker" src="${appUrl("art/sticker-hoy.svg")}" alt="" />
+  </div>`;
+}
+
+function brandHeading(title: string, testid = ""): string {
+  const test = testid ? ` data-testid="${testid}"` : "";
+  if (title === "Mi Plato") {
+    return `<h1 class="brand wordmark-title"${test}><span class="wordmark-text">Mi Plato</span><span class="wordmark-drip" aria-hidden="true"></span></h1>`;
+  }
+  return `<h1 class="brand"${test}>${escapeHtml(title)}</h1>`;
+}
+
 function render(): void {
   if (gate !== "app") {
     releaseCamera();
-    app.innerHTML = `<div class="screen">${viewGate()}</div>`;
+    app.innerHTML = `${wallArt()}<div class="screen">${viewGate()}</div>`;
     bindGate();
     return;
   }
@@ -257,6 +276,7 @@ function render(): void {
   const keepCamera = screen.name === "barcode" || (screen.name === "tab" && screen.tab === "foto");
   if (!keepCamera) releaseCamera();
   app.innerHTML = `
+    ${wallArt()}
     ${flash ? `<div class="notice" data-testid="flash">${escapeHtml(flash)}</div>` : ""}
     <div class="screen">${view()}</div>
     <nav class="nav">
@@ -344,7 +364,7 @@ function viewRestore(): string {
 
 function viewLock(): string {
   return `
-    <h1 class="brand">Mi Plato</h1>
+    ${brandHeading("Mi Plato")}
     <p class="subtle">Tus datos están cifrados en este teléfono.</p>
     ${lockMessage ? `<div class="notice">${escapeHtml(lockMessage)}</div>` : ""}
     <label>PIN o frase</label>
@@ -401,7 +421,7 @@ function viewToday(): string {
   return `
     <header class="top">
       <div>
-        <h1 class="brand" data-testid="header-name">${escapeHtml(headerTitle(settings().displayName))}</h1>
+        ${brandHeading(headerTitle(settings().displayName), "header-name")}
         <p class="subtle">${settings().displayName ? "Mi Plato · " : ""}Lo que comes hoy, cifrado en tu teléfono.</p>
       </div>
       <input class="day-input" type="date" id="day" data-testid="day" value="${date}" />

@@ -35,7 +35,9 @@ describe("apariencia", () => {
     expect(headerTitle("")).toBe("Mi Plato");
     expect(headerTitle("Yesid")).toBe("Yesid");
     expect(resolveMode("automatico", true)).toBe("dark");
-    expect(appearanceFromSettings({ theme: "nope" as never }).theme).toBe("arena");
+    expect(appearanceFromSettings({ theme: "nope" as never }).theme).toBe("calle");
+    expect(DEFAULT_APPEARANCE.theme).toBe("calle");
+    expect(DEFAULT_APPEARANCE.colorMode).toBe("oscuro");
   });
 
   it("incluye la apariencia en la copia validada", () => {
@@ -81,5 +83,9 @@ describe("apariencia", () => {
   it("ofrece varias tipografías distintas", () => {
     expect(FONT_IDS.length).toBeGreaterThanOrEqual(6);
     expect(FONT_IDS.length).toBeLessThanOrEqual(8);
+  });
+
+  it("incluye temas urbanos y deja los anteriores", () => {
+    expect(THEME_IDS).toEqual(expect.arrayContaining(["calle", "neon", "metro", "arena", "tinta"]));
   });
 });

@@ -1,4 +1,4 @@
-const CACHE = "mi-plato-v6";
+const CACHE = "mi-plato-v7";
 
 function scopeUrl(path) {
   return new URL(path, self.registration.scope).href;
@@ -18,9 +18,12 @@ async function precache() {
     "./manifest.webmanifest",
     "./data/foods.json",
     "./icons/icon-192.png",
-    "./art/mi-plato-wordmark.svg",
-    "./art/sticker-hoy.svg",
-    "./art/tag-fresco.svg",
+    "./art/cobalto-wall.webp",
+    "./art/cobalto-header.webp",
+    "./art/cobalto-logo.webp",
+    "./art/magenta-wall.webp",
+    "./art/magenta-header.webp",
+    "./art/magenta-logo.webp",
     "./icons/icon-512.png",
     "./icons/apple-touch-icon.png",
     "./sw.js",

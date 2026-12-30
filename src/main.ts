@@ -19,10 +19,11 @@ import {
   storeAppearance,
   type Appearance,
 } from "./lib/appearance";
-import { BrowserMultiFormatReader, type IScannerControls } from "@zxing/browser";
+import { BrowserCodeReader, BrowserMultiFormatReader, type IScannerControls } from "@zxing/browser";
 import { AGUAPANELA_NOTE } from "./data/colombian-recipes";
 import { cameraFailure, cameraHelp, captureVideoFrame, startCamera, stopCamera } from "./lib/camera";
-import { secretProblem } from "./lib/crypto";
+import { applyCustomBackground, fileToSafeBackground } from "./lib/background";
+import { secretProblem, secretStrength } from "./lib/crypto";
 import { lockRemainingMs, registerFailure, shouldHoldAutoLock } from "./lib/lockout";
 import { formatKcal, formatMacro, goalProgressPct, perServingToPer100, recipePortion, scaleNutrients, sumNutrients } from "./lib/nutrition";
 import { lookupBarcode, searchProducts } from "./lib/off";
@@ -38,6 +39,14 @@ import {
   type Sex,
   type WeightLog,
 } from "./lib/profile";
+import {
+  DEFAULT_HOY_SECTIONS,
+  HOY_SECTION_IDS,
+  HOY_SECTION_LABELS,
+  rememberRecent,
+  sanitizeHoySections,
+  toggleFavorite,
+} from "./lib/personal";
 import { applyAliases, buildReferenceCatalog } from "./lib/reference";
 import { searchFoods } from "./lib/search";
 import {
@@ -59,9 +68,10 @@ import {
   type LegacySnapshot,
   type VaultState,
 } from "./lib/storage";
-import type { CustomFood, Food, LogEntry, MealId, Nutrients, Recipe, RecipeIngredient, Settings } from "./lib/types";
+import type { CustomFood, Food, HoySections, LogEntry, MealId, Nutrients, Recipe, RecipeIngredient, Settings } from "./lib/types";
 import { MEALS } from "./lib/types";
-import { fileToJpegBase64, identifyFoods } from "./lib/vision";
+import { estimateFoodPer100, fileToJpegBase64, identifyFoods, readNutritionLabel } from "./lib/vision";
+import type { LabelReading, NutritionEstimate } from "./lib/model-output";
 
 type Tab = "hoy" | "buscar" | "foto" | "mas";
 type Gate = "loading" | "privacy" | "setup" | "restore" | "profile" | "lock" | "app";
@@ -69,6 +79,8 @@ type Screen =
   | { name: "tab"; tab: Tab }
   | { name: "portion"; food: Food; meal: MealId; entry?: LogEntry }
   | { name: "custom" }
+  | { name: "quick" }
+  | { name: "estimate" }
   | { name: "recipe"; recipe?: Recipe }
   | { name: "recipe-eat"; recipe: Recipe; meal: MealId }
   | { name: "reference"; recipe: Recipe }
@@ -114,6 +126,25 @@ let pickingPhoto = false;
 let photoPickClearTimer = 0;
 let lastDayKcal = 0;
 let appearanceWatchArmed = false;
+let photoMode: "plato" | "etiqueta" = "plato";
+let customDraft: {
+  name: string;
+  kcal: string;
+  protein: string;
+  carbs: string;
+  fat: string;
+  fiber: string;
+  mode: "100" | "serving";
+  serving: string;
+  estimate: boolean;
+  note: string;
+} | null = null;
+let estimateName = "";
+let estimateError = "";
+let estimateResult: NutritionEstimate | null = null;
+let labelDraft: LabelReading | null = null;
+let confirmDelete: "lock" | "settings" | null = null;
+let pinDraft = "";
 
 function state(): VaultState {
   return getState();
@@ -158,7 +189,8 @@ function escapeHtml(value: string): string {
     .replaceAll("&", "&amp;")
     .replaceAll("<", "&lt;")
     .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
 }
 
 function mealLabel(id: MealId): string {
@@ -180,6 +212,22 @@ function currentAppearance(): Appearance {
 function syncAppearance(appearance = currentAppearance()): void {
   applyAppearance(appearance);
   storeAppearance(appearance);
+  if (isUnlocked()) {
+    applyCustomBackground(settings().backgroundImage, settings().backgroundOverlay);
+  } else {
+    applyCustomBackground("", 0);
+  }
+}
+
+function hoySections(): HoySections {
+  if (!isUnlocked()) return { ...DEFAULT_HOY_SECTIONS };
+  return sanitizeHoySections(settings().hoySections);
+}
+
+function themeArt(kind: "wall" | "header" | "logo"): string {
+  const theme = currentAppearance().theme;
+  const pack = theme === "magenta" ? "magenta" : "cobalto";
+  return appUrl(`art/${pack}-${kind}.webp`);
 }
 
 function watchAppearanceMedia(): void {
@@ -246,29 +294,59 @@ function releaseCamera(): void {
   cameraStream = null;
 }
 
+function urbanLook(): boolean {
+  return document.documentElement.dataset.urban === "true";
+}
+
 function wallArt(): string {
-  return `<div class="wall-art" aria-hidden="true">
-    <span class="spray spray-a"></span>
-    <span class="spray spray-b"></span>
-    <span class="drip drip-a"></span>
-    <span class="drip drip-b"></span>
-    <img class="tag" src="${appUrl("art/tag-fresco.svg")}" alt="" />
-    <img class="sticker" src="${appUrl("art/sticker-hoy.svg")}" alt="" />
-  </div>`;
+  if (!urbanLook() && document.documentElement.dataset.customBg !== "true") return "";
+  return `<div class="wall-art" aria-hidden="true"></div><div class="bg-overlay" aria-hidden="true"></div>`;
+}
+
+function muralHeader(): string {
+  if (!urbanLook()) return "";
+  return `<div class="mural-header" aria-hidden="true"><img src="${themeArt("header")}" alt="" /></div>`;
 }
 
 function brandHeading(title: string, testid = ""): string {
   const test = testid ? ` data-testid="${testid}"` : "";
-  if (title === "Mi Plato") {
-    return `<h1 class="brand wordmark-title"${test}><span class="wordmark-text">Mi Plato</span><span class="wordmark-drip" aria-hidden="true"></span></h1>`;
+  if (urbanLook()) {
+    const custom = title !== "Mi Plato" ? title : "";
+    return `<div class="brand-lockup">
+      <img class="brand-logo" src="${themeArt("logo")}" alt="MI PLATO" />
+      ${custom ? `<p class="brand-name"${test}>${escapeHtml(custom)}</p>` : `<span class="visually-hidden"${test}>Mi Plato</span>`}
+    </div>`;
   }
   return `<h1 class="brand"${test}>${escapeHtml(title)}</h1>`;
+}
+
+function missingFoodPaths(name: string): string {
+  const label = name.trim() || "este alimento";
+  const current = isUnlocked() ? settings() : null;
+  const canEstimate = Boolean(current?.geminiKey && current.photoConsent);
+  return `
+    <section class="card" data-testid="missing-food" data-missing-name="${escapeHtml(label)}">
+      <h2>No encontré “${escapeHtml(label)}”</h2>
+      <p class="subtle">Puedes registrarlo igual. Elige el camino que tengas a mano.</p>
+      <div class="missing-paths">
+        <button class="btn secondary" id="path-recipe" data-testid="path-recipe">Armarlo con ingredientes</button>
+        <button class="btn secondary" id="path-label" data-testid="path-label">Escribir datos de etiqueta</button>
+        <button class="btn secondary" id="path-quick" data-testid="path-quick">Sumar kcal a mano</button>
+        ${
+          canEstimate
+            ? `<button class="btn" id="path-estimate" data-testid="path-estimate">Pedir estimación de IA por 100 g</button>`
+            : `<p class="subtle">La estimación de IA pide tu clave de Gemini y el permiso para enviar datos. Sin eso, usa etiqueta, receta o kcal a mano.</p>
+               <button class="btn secondary" data-go="settings">Ver clave y permiso</button>`
+        }
+      </div>
+    </section>
+  `;
 }
 
 function render(): void {
   if (gate !== "app") {
     releaseCamera();
-    app.innerHTML = `${wallArt()}<div class="screen">${viewGate()}</div>`;
+    app.innerHTML = `${wallArt()}${muralHeader()}<div class="screen">${viewGate()}</div>`;
     bindGate();
     return;
   }
@@ -277,6 +355,7 @@ function render(): void {
   if (!keepCamera) releaseCamera();
   app.innerHTML = `
     ${wallArt()}
+    ${muralHeader()}
     ${flash ? `<div class="notice" data-testid="flash">${escapeHtml(flash)}</div>` : ""}
     <div class="screen">${view()}</div>
     <nav class="nav">
@@ -337,10 +416,11 @@ function viewSetup(): string {
   return `
     <h1 class="brand">Protege tus datos</h1>
     <p class="subtle">Crea un PIN o una frase de al menos 6 caracteres. Se usa para cifrar lo que guardas en este teléfono.</p>
-    <div class="notice">Si olvidas el PIN o la frase, no hay forma de recuperar el registro, el perfil ni las recetas.</div>
+    <div class="notice">Una frase de varias palabras, de 10 caracteres o más, protege mejor que un PIN corto solo de números. Si olvidas el PIN o la frase, no hay forma de recuperar el registro, el perfil ni las recetas.</div>
     ${legacy ? `<div class="notice">Encontré un registro anterior sin cifrar. Al crear el PIN se cifrará en este teléfono.</div>` : ""}
     <label>PIN o frase</label>
     <input id="pin" data-testid="pin" type="password" autocomplete="new-password" />
+    <p class="strength" id="pin-strength" data-testid="pin-strength">Escribe una frase larga. Evita un PIN corto solo de números.</p>
     <label>Repite el PIN o la frase</label>
     <input id="pin2" data-testid="pin2" type="password" autocomplete="new-password" />
     <p class="error" id="gate-error" data-testid="gate-error"></p>
@@ -364,15 +444,28 @@ function viewRestore(): string {
 
 function viewLock(): string {
   return `
-    ${brandHeading("Mi Plato")}
-    <p class="subtle">Tus datos están cifrados en este teléfono.</p>
-    ${lockMessage ? `<div class="notice">${escapeHtml(lockMessage)}</div>` : ""}
-    <label>PIN o frase</label>
-    <input id="unlock-pin" data-testid="unlock-pin" type="password" autocomplete="current-password" />
-    <p class="error" id="gate-error" data-testid="gate-error"></p>
-    <button class="btn" id="unlock-btn" data-testid="unlock-btn">Desbloquear</button>
-    <p class="subtle">Si olvidaste el PIN, los datos no se pueden recuperar. Puedes borrar todo y empezar de nuevo.</p>
-    <button class="btn secondary" id="lock-delete" data-testid="lock-delete">Borrar todos los datos</button>
+    <section class="card lock-card">
+      ${brandHeading("Mi Plato")}
+      <p class="subtle">Tus datos están cifrados en este teléfono.</p>
+      ${lockMessage ? `<div class="notice">${escapeHtml(lockMessage)}</div>` : ""}
+      <label>PIN o frase</label>
+      <input id="unlock-pin" data-testid="unlock-pin" type="password" autocomplete="current-password" />
+      <p class="error" id="gate-error" data-testid="gate-error"></p>
+      <button class="btn" id="unlock-btn" data-testid="unlock-btn">Desbloquear</button>
+      <p class="subtle">Si olvidaste el PIN, los datos no se pueden recuperar. Puedes borrar todo y empezar de nuevo.</p>
+      <button class="btn secondary" id="lock-delete" data-testid="lock-delete">Borrar todos los datos</button>
+      ${
+        confirmDelete === "lock"
+          ? `<div class="confirm-box card" data-testid="lock-delete-confirm">
+              <p>Esto borra el registro, el perfil, las recetas y la clave de este teléfono. No se puede deshacer.</p>
+              <label class="check"><input id="lock-delete-check" data-testid="lock-delete-check" type="checkbox" /> Entiendo que se borrará todo y no hay copia automática.</label>
+              <button class="btn" id="lock-delete-go" data-testid="lock-delete-go" disabled>Sí, borrar todo</button>
+              <button class="btn secondary" id="lock-delete-cancel" data-testid="lock-delete-cancel">Cancelar</button>
+            </div>`
+          : ""
+      }
+    </section>
+    ${urbanLook() ? `<div class="lock-mural" aria-hidden="true"><img src="${themeArt("wall")}" alt="" /></div>` : ""}
   `;
 }
 
@@ -387,6 +480,10 @@ function view(): string {
       return viewPortion(screen.food, screen.meal, screen.entry);
     case "custom":
       return viewCustom();
+    case "quick":
+      return viewQuick();
+    case "estimate":
+      return viewEstimate();
     case "recipe":
       return viewRecipe();
     case "recipe-eat":
@@ -412,37 +509,102 @@ function view(): string {
   }
 }
 
+function recentAsFood(item: { foodId: string; name: string; kcal: number; protein: number | null; carbs: number | null; fat: number | null; fiber: number | null; source: string; sourceId: string }): Food {
+  return {
+    id: item.foodId,
+    name: item.name,
+    kcal: item.kcal,
+    protein: item.protein,
+    carbs: item.carbs,
+    fat: item.fat,
+    fiber: item.fiber,
+    source: item.source,
+    sourceId: item.sourceId,
+  };
+}
+
+function favoriteFoods(): Food[] {
+  return settings()
+    .favoriteIds.map((id) => findFood(id) ?? recentAsFood(settings().recentFoods.find((item) => item.foodId === id) ?? { foodId: id, name: "", kcal: 0, protein: null, carbs: null, fat: null, fiber: null, source: "", sourceId: id }))
+    .filter((food) => food.name);
+}
+
 function viewToday(): string {
   const totals = dayTotals();
   const goal = settings().goalKcal || 2000;
   const pct = goalProgressPct(totals.kcal, goal);
   const profile = state().profile;
   const targets = profile ? calculateTargets(profile) : null;
+  const sections = hoySections();
+  const favorites = favoriteFoods();
+  const recents = settings().recentFoods;
   return `
     <header class="top">
       <div>
-        ${brandHeading(headerTitle(settings().displayName), "header-name")}
+        ${brandHeading(settings().displayName.trim() || "Mi Plato", "header-name")}
         <p class="subtle">${settings().displayName ? "Mi Plato · " : ""}Lo que comes hoy, cifrado en tu teléfono.</p>
       </div>
-      <input class="day-input" type="date" id="day" data-testid="day" value="${date}" />
+      <label class="day-field">Fecha
+        <input class="day-input" type="date" id="day" data-testid="day" value="${escapeHtml(date)}" />
+      </label>
     </header>
-    <section class="card">
-      <div class="goal-row">
+    ${
+      sections.resumen || sections.macros || sections.imc
+        ? `<section class="card calorie-hero">
+      ${
+        sections.resumen
+          ? `<div class="goal-row">
         <div>
           <div class="goal-kcal" data-testid="day-kcal" data-count="${Math.round(totals.kcal)}">${Math.round(totals.kcal)}</div>
           <div class="subtle">de ${goal} kcal</div>
         </div>
         <div class="subtle">${Math.max(0, Math.round(goal - totals.kcal))} kcal restantes</div>
       </div>
-      <div class="bar" data-testid="day-bar"><span data-testid="day-bar-fill" data-progress="${pct}"></span></div>
-      <div class="macros">
-        <div class="macro"><b>${formatMacro(totals.protein)}</b><span>Proteína${targets ? ` / ${targets.proteinG} g` : ""}</span></div>
-        <div class="macro"><b>${formatMacro(totals.carbs)}</b><span>Carbohidratos${targets ? ` / ${targets.carbG} g` : ""}</span></div>
-        <div class="macro"><b>${formatMacro(totals.fat)}</b><span>Grasa${targets ? ` / ${targets.fatG} g` : ""}</span></div>
-      </div>
-      ${targets ? `<p class="subtle">IMC ${targets.bmi} · ${escapeHtml(targets.bmiLabel)}. La meta es una estimación, no un diagnóstico.</p>` : ""}
-    </section>
-    ${MEALS.map((meal) => mealBlock(meal.id, meal.label)).join("")}
+      <div class="bar" data-testid="day-bar"><span data-testid="day-bar-fill" data-progress="${pct}"></span></div>`
+          : `<div class="goal-kcal" data-testid="day-kcal" data-count="${Math.round(totals.kcal)}">${Math.round(totals.kcal)}</div>`
+      }
+      ${
+        sections.macros
+          ? `<div class="macros">
+        <div class="macro"><b>${formatMacro(totals.protein)}</b><span>Proteína${targets ? `<br>/ ${targets.proteinG} g` : ""}</span></div>
+        <div class="macro"><b>${formatMacro(totals.carbs)}</b><span>Carbos${targets ? `<br>/ ${targets.carbG} g` : ""}</span></div>
+        <div class="macro"><b>${formatMacro(totals.fat)}</b><span>Grasa${targets ? `<br>/ ${targets.fatG} g` : ""}</span></div>
+      </div>`
+          : ""
+      }
+      ${sections.imc && targets ? `<p class="subtle">IMC ${targets.bmi} · ${escapeHtml(targets.bmiLabel)}. La meta es una estimación, no un diagnóstico.</p>` : ""}
+    </section>`
+        : `<span class="visually-hidden" data-testid="day-kcal" data-count="${Math.round(totals.kcal)}">${Math.round(totals.kcal)}</span>`
+    }
+    ${
+      sections.favoritos
+        ? `<section class="card" data-testid="hoy-favoritos">
+            <h2>Favoritos</h2>
+            ${favorites.length ? favorites.map(foodButton).join("") : `<p class="subtle">Marca un alimento como favorito al registrarlo.</p>`}
+          </section>`
+        : ""
+    }
+    ${
+      sections.recientes
+        ? `<section class="card" data-testid="hoy-recientes">
+            <h2>Recientes</h2>
+            ${
+              recents.length
+                ? recents
+                    .map(
+                      (item) => `
+              <button class="food" data-food="${escapeHtml(item.foodId)}" data-recent="${escapeHtml(item.foodId)}" data-testid="recent-${escapeHtml(item.foodId)}">
+                <b>${escapeHtml(item.name)}</b>
+                <span>${item.grams} g la última vez · ${Math.round(item.kcal)} kcal / 100 g</span>
+              </button>`,
+                    )
+                    .join("")
+                : `<p class="subtle">Aquí aparecen los últimos alimentos que registraste.</p>`
+            }
+          </section>`
+        : ""
+    }
+    ${MEALS.filter((meal) => sections[meal.id]).map((meal) => mealBlock(meal.id, meal.label)).join("")}
   `;
 }
 
@@ -491,9 +653,10 @@ function viewSearch(): string {
     <p class="subtle">Los productos de Open Food Facts son colaborativos y necesitan internet.</p>
     ${offError ? `<p class="error">${escapeHtml(offError)}</p>` : ""}
     <div class="search-list search-gap">
-      ${results.map(foodButton).join("") || `<p class="subtle">No hay coincidencias en la base guardada.</p>`}
+      ${results.map(foodButton).join("") || (query.trim() ? "" : `<p class="subtle">Escribe un alimento para buscar.</p>`)}
       ${offResults.map(foodButton).join("")}
     </div>
+    <div id="missing-slot">${query.trim() && !results.length && !offResults.length ? missingFoodPaths(query) : ""}</div>
   `;
 }
 
@@ -505,6 +668,7 @@ function foodButton(food: Food): string {
         ${food.reference ? `<i class="badge">receta de referencia</i>` : ""}
         ${food.prep ? `<i class="badge">${escapeHtml(food.prep)}</i>` : ""}
         ${food.crowd ? `<i class="badge warn">colaborativo</i>` : ""}
+        ${food.note?.includes("Estimación") ? `<i class="badge estimate-badge">estimación</i>` : ""}
         ${Math.round(food.kcal)} kcal / 100 g · ${escapeHtml(food.source)}
       </span>
     </button>
@@ -535,6 +699,7 @@ function viewPortion(food: Food, meal: MealId, entry?: LogEntry): string {
       </div>
       <p class="subtle">Valores por 100 g: ${Math.round(food.kcal)} kcal · P ${formatMacro(food.protein)} · C ${formatMacro(food.carbs)} · G ${formatMacro(food.fat)}</p>
     </section>
+    <button class="btn secondary" id="toggle-fav" data-testid="toggle-fav">${settings().favoriteIds.includes(food.id) ? "Quitar de favoritos" : "Guardar en favoritos"}</button>
     <button class="btn" id="save-portion" data-testid="save-portion">${entry ? "Guardar cambios" : "Agregar al día"}</button>
   `;
 }
@@ -542,8 +707,16 @@ function viewPortion(food: Food, meal: MealId, entry?: LogEntry): string {
 function viewPhoto(): string {
   const current = settings();
   return `
-    <header class="top"><div><h1 class="brand">Foto del plato</h1><p class="subtle">La foto solo sirve para reconocer alimentos. Tú confirmas y pesas.</p></div></header>
-    <div class="notice">Esta función no calcula calorías a partir de la foto. Solo se envía la imagen, nunca tu peso, tu perfil ni tu historial.</div>
+    <header class="top"><div><h1 class="brand">Foto</h1><p class="subtle">Reconoce el plato o lee una etiqueta. Tú confirmas y pesas.</p></div></header>
+    <div class="choice-grid">
+      <button class="choice ${photoMode === "plato" ? "active" : ""}" id="mode-plato" data-testid="mode-plato">Foto del plato</button>
+      <button class="choice ${photoMode === "etiqueta" ? "active" : ""}" id="mode-etiqueta" data-testid="mode-etiqueta">Leer etiqueta</button>
+    </div>
+    <div class="notice">${
+      photoMode === "etiqueta"
+        ? "La foto de la etiqueta se envía a Google solo para copiar los números. Tú los revisas y corriges antes de guardar. No se envían tu peso, tu perfil ni tu historial."
+        : "La foto del plato solo sirve para nombrar alimentos. No calcula calorías por sí sola. Solo se envía la imagen, nunca tu peso, tu perfil ni tu historial."
+    }</div>
     ${
       current.geminiKey
         ? ""
@@ -553,33 +726,83 @@ function viewPhoto(): string {
       current.geminiKey && !current.photoConsent
         ? `<section class="card" data-testid="photo-consent">
             <h2>Permiso para enviar la foto</h2>
-            <p>La foto se enviará a Google Gemini para nombrar los alimentos. En el nivel gratuito, Google indica que ese contenido puede usarse para mejorar sus productos. No se envían tu peso, tu perfil ni tu registro.</p>
-            <button class="btn" id="consent-accept" data-testid="consent-accept">Acepto enviar la foto a Google</button>
+            <p>La foto, la etiqueta o el nombre de un alimento se enviarán a Google Gemini solo para esa consulta. En el nivel gratuito, Google indica que ese contenido puede usarse para mejorar sus productos. No se envían tu peso, tu perfil ni tu registro.</p>
+            <button class="btn" id="consent-accept" data-testid="consent-accept">Acepto enviar estos datos a Google</button>
           </section>`
         : ""
     }
-    <video id="cam" class="preview" data-testid="camera-preview" playsinline muted></video>
+    <video id="cam" class="preview" data-testid="camera-preview" playsinline webkit-playsinline muted autoplay disablepictureinpicture></video>
     <div class="stack stack-gap">
       <button class="btn" id="open-camera" data-testid="open-camera" ${current.geminiKey && current.photoConsent ? "" : "disabled"}>Abrir cámara</button>
       <button class="btn secondary" id="take-photo" data-testid="take-photo" ${cameraStream ? "" : "disabled"}>Tomar foto</button>
       <label>Elegir de la galería</label>
-      <input id="photo" data-testid="photo-gallery" type="file" accept="image/*" ${current.geminiKey && current.photoConsent ? "" : "disabled"} />
+      <input id="photo" data-testid="photo-gallery" type="file" accept="image/jpeg,image/png,image/webp,image/gif" ${current.geminiKey && current.photoConsent ? "" : "disabled"} />
     </div>
     ${cameraError ? `<p class="error" data-testid="camera-error">${escapeHtml(cameraError)}</p>` : ""}
     ${photoPreview ? `<img class="preview" src="${photoPreview}" alt="Foto del plato" />` : ""}
     ${busy ? `<p class="subtle">Reconociendo alimentos…</p>` : ""}
     ${photoError ? `<p class="error" data-testid="photo-error">${escapeHtml(photoError)}</p>` : ""}
+    ${photoError && photoMode === "plato" && !identified.length ? missingFoodPaths(query || "este plato") : ""}
     ${identified
       .map(
         (item, index) => `
       <section class="card">
         <b>${escapeHtml(item.name)}</b>
         <p class="subtle">${escapeHtml(item.preparation || "Preparación no indicada")}. Confirma o corrige:</p>
-        ${item.matches.map(foodButton).join("") || `<p class="subtle">No encontré ese nombre. Búscalo a mano.</p>`}
+        ${item.matches.map(foodButton).join("") || missingFoodPaths(item.name)}
         <button class="btn secondary" data-research="${index}">Buscar otro nombre</button>
       </section>`,
       )
       .join("")}
+    ${labelDraft ? `<div class="notice">Leí la etiqueta. Revisa los números antes de guardar.</div>` : ""}
+  `;
+}
+
+function viewQuick(): string {
+  return `
+    <button class="btn ghost" data-back>← Volver</button>
+    <h1 class="brand">Sumar kcal a mano</h1>
+    <p class="subtle">Úsalo cuando solo sepas las calorías. No hace falta inventar macros.</p>
+    <label>Nombre</label><input id="q-name" data-testid="quick-name" value="${escapeHtml(query)}" />
+    <label>Comida</label>
+    <select id="q-meal">${MEALS.map((item) => `<option value="${item.id}" ${item.id === pendingMeal ? "selected" : ""}>${item.label}</option>`).join("")}</select>
+    <label>Calorías (kcal)</label><input id="q-kcal" data-testid="quick-kcal" type="number" min="0" max="5000" step="1" />
+    <label>Gramos (opcional)</label><input id="q-grams" data-testid="quick-grams" type="number" min="0" max="5000" step="1" />
+    <label>Proteína (g, opcional)</label><input id="q-protein" type="number" min="0" step="0.1" />
+    <label>Carbohidratos (g, opcional)</label><input id="q-carbs" type="number" min="0" step="0.1" />
+    <label>Grasa (g, opcional)</label><input id="q-fat" type="number" min="0" step="0.1" />
+    <button class="btn" id="save-quick" data-testid="save-quick">Agregar al día</button>
+  `;
+}
+
+function viewEstimate(): string {
+  const current = settings();
+  return `
+    <button class="btn ghost" data-back>← Volver</button>
+    <h1 class="brand">Estimación de IA</h1>
+    <div class="notice">Esto es una estimación, no un dato de laboratorio. Solo se envía el nombre del alimento. Revisa y corrige los números antes de guardar.</div>
+    ${!current.geminiKey || !current.photoConsent ? `<p class="error">Necesitas la clave de Gemini y el permiso para enviar datos.</p>` : ""}
+    <label>Alimento</label>
+    <input id="est-name" data-testid="estimate-name" value="${escapeHtml(estimateName || query)}" />
+    <button class="btn" id="run-estimate" data-testid="run-estimate" ${current.geminiKey && current.photoConsent ? "" : "disabled"}>Pedir estimación por 100 g</button>
+    ${estimateError ? `<p class="error" data-testid="estimate-error">${escapeHtml(estimateError)}</p>` : ""}
+    ${
+      estimateResult
+        ? `<section class="card" data-testid="estimate-result">
+            <i class="badge estimate-badge">estimación</i>
+            <p>${escapeHtml(estimateResult.note)}</p>
+            <label>Nombre</label><input id="c-name" value="${escapeHtml(estimateResult.name)}" />
+            <label>Calorías por 100 g</label><input id="c-kcal" data-testid="estimate-kcal" type="number" min="0" max="900" step="0.1" value="${estimateResult.kcal}" />
+            <label>Proteína (g)</label><input id="c-protein" type="number" min="0" max="100" step="0.1" value="${estimateResult.protein ?? ""}" />
+            <label>Carbohidratos (g)</label><input id="c-carbs" type="number" min="0" max="100" step="0.1" value="${estimateResult.carbs ?? ""}" />
+            <label>Grasa (g)</label><input id="c-fat" type="number" min="0" max="100" step="0.1" value="${estimateResult.fat ?? ""}" />
+            <label>Fibra (g, opcional)</label><input id="c-fiber" type="number" min="0" max="100" step="0.1" value="${estimateResult.fiber ?? ""}" />
+            <input type="hidden" id="c-mode" value="100" />
+            <input type="hidden" id="c-serving" value="100" />
+            <button class="btn" id="save-custom" data-testid="save-estimate">Guardar como alimento propio</button>
+          </section>`
+        : ""
+    }
   `;
 }
 
@@ -638,20 +861,22 @@ function viewMore(): string {
 }
 
 function viewCustom(): string {
+  const draft = customDraft;
   return `
     <button class="btn ghost" data-back>← Volver</button>
     <h1 class="brand">Alimento de etiqueta</h1>
     <p class="subtle">Copia los valores del empaque. No inventes números.</p>
-    <label>Nombre</label><input id="c-name" />
+    ${draft?.note ? `<div class="notice">${escapeHtml(draft.note)}</div>` : ""}
+    <label>Nombre</label><input id="c-name" data-testid="custom-name" value="${escapeHtml(draft?.name ?? query)}" />
     <label>Los valores de la etiqueta son</label>
-    <select id="c-mode"><option value="100">Por 100 g</option><option value="serving">Por porción</option></select>
-    <label>Gramos de la porción (si aplica)</label><input id="c-serving" type="number" min="1" value="100" />
-    <label>Calorías (kcal)</label><input id="c-kcal" type="number" min="0" step="0.1" />
-    <label>Proteína (g)</label><input id="c-protein" type="number" min="0" step="0.1" />
-    <label>Carbohidratos (g)</label><input id="c-carbs" type="number" min="0" step="0.1" />
-    <label>Grasa (g)</label><input id="c-fat" type="number" min="0" step="0.1" />
-    <label>Fibra (g, opcional)</label><input id="c-fiber" type="number" min="0" step="0.1" />
-    <button class="btn" id="save-custom">Guardar alimento</button>
+    <select id="c-mode"><option value="100" ${draft?.mode !== "serving" ? "selected" : ""}>Por 100 g</option><option value="serving" ${draft?.mode === "serving" ? "selected" : ""}>Por porción</option></select>
+    <label>Gramos de la porción (si aplica)</label><input id="c-serving" type="number" min="1" value="${escapeHtml(draft?.serving ?? "100")}" />
+    <label>Calorías (kcal)</label><input id="c-kcal" data-testid="custom-kcal" type="number" min="0" step="0.1" value="${escapeHtml(draft?.kcal ?? "")}" />
+    <label>Proteína (g)</label><input id="c-protein" type="number" min="0" step="0.1" value="${escapeHtml(draft?.protein ?? "")}" />
+    <label>Carbohidratos (g)</label><input id="c-carbs" type="number" min="0" step="0.1" value="${escapeHtml(draft?.carbs ?? "")}" />
+    <label>Grasa (g)</label><input id="c-fat" type="number" min="0" step="0.1" value="${escapeHtml(draft?.fat ?? "")}" />
+    <label>Fibra (g, opcional)</label><input id="c-fiber" type="number" min="0" step="0.1" value="${escapeHtml(draft?.fiber ?? "")}" />
+    <button class="btn" id="save-custom" data-testid="save-custom">Guardar alimento</button>
   `;
 }
 
@@ -871,6 +1096,19 @@ function viewAppearance(): string {
       <label class="check"><input id="reduce-motion" data-testid="reduce-motion" type="checkbox" ${current.reduceMotion ? "checked" : ""} /> Reducir animaciones</label>
       <p class="subtle">Si el teléfono pide menos movimiento, la app también lo respeta.</p>
     </section>
+    <section class="card">
+      <h2>Fondo propio</h2>
+      <p class="subtle">La foto se reduce y se vuelve a guardar como JPG en este teléfono, sin datos de la cámara. No se aceptan SVG. Entra en la copia de seguridad.</p>
+      <label>Elegir imagen</label>
+      <input id="bg-file" data-testid="bg-file" type="file" accept="image/jpeg,image/png,image/webp,image/gif" />
+      <label for="bg-overlay">Oscurecer o aclarar el fondo</label>
+      <input id="bg-overlay" data-testid="bg-overlay" type="range" min="0" max="85" value="${settings().backgroundOverlay}" />
+      <button class="btn secondary" id="bg-clear" data-testid="bg-clear">Quitar fondo propio</button>
+    </section>
+    <section class="card">
+      <h2>Qué se ve en Hoy</h2>
+      ${HOY_SECTION_IDS.map((id) => `<label class="check"><input type="checkbox" data-hoy="${id}" data-testid="hoy-${id}" ${hoySections()[id] ? "checked" : ""} /> ${HOY_SECTION_LABELS[id]}</label>`).join("")}
+    </section>
     <button class="btn" id="save-appearance" data-testid="save-appearance">Guardar apariencia</button>
   `;
 }
@@ -888,7 +1126,7 @@ function viewSettings(): string {
     <button class="btn" id="save-goal">Guardar meta</button>
     <section class="card card-gap-lg">
       <h2>Clave para la foto</h2>
-      <p class="subtle">La clave se guarda cifrada solo en este teléfono. La foto se envía a Google únicamente para nombrar los alimentos. La clave no sale en la copia de seguridad.</p>
+      <p class="subtle">La clave se guarda cifrada solo en este teléfono. Se usa para nombrar el plato, leer una etiqueta o estimar un alimento. La clave no sale en la copia de seguridad.</p>
       <ol class="steps">
         <li>Abre <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">aistudio.google.com/apikey</a>.</li>
         <li>Entra con tu cuenta de Google y acepta las condiciones si te las pide.</li>
@@ -915,6 +1153,15 @@ function viewSettings(): string {
       <h2>Borrar datos</h2>
       <p class="subtle">Esto borra el registro, el perfil, las recetas y la clave de este teléfono. No se puede deshacer.</p>
       <button class="btn secondary" id="delete-all" data-testid="delete-all">Borrar todos los datos</button>
+      ${
+        confirmDelete === "settings"
+          ? `<div class="confirm-box" data-testid="settings-delete-confirm">
+              <label class="check"><input id="settings-delete-check" data-testid="settings-delete-check" type="checkbox" /> Entiendo que se borrará todo y no hay copia automática.</label>
+              <button class="btn" id="settings-delete-go" data-testid="settings-delete-go">Sí, borrar todo</button>
+              <button class="btn secondary" id="settings-delete-cancel">Cancelar</button>
+            </div>`
+          : ""
+      }
     </section>
     <section class="card">
       <h2>Instalar en el teléfono</h2>
@@ -947,8 +1194,9 @@ function viewBarcode(): string {
   return `
     <button class="btn ghost" data-back>← Volver</button>
     <h1 class="brand">Código de barras</h1>
-    <p class="subtle">Abre la cámara, apunta al código o escríbelo. Los datos vienen de Open Food Facts y son colaborativos.</p>
-    <video id="cam" class="preview" data-testid="barcode-preview" playsinline muted></video>
+    <p class="subtle">Abre la cámara, apunta al código o escríbelo. El lector está dentro de la app. Los datos del producto vienen de Open Food Facts y son colaborativos.</p>
+    <video id="cam" class="preview" data-testid="barcode-preview" playsinline webkit-playsinline muted autoplay disablepictureinpicture></video>
+    <p class="subtle">El lector de códigos va incluido en la app y funciona en Safari del iPhone. No se descarga de internet.</p>
     <button class="btn" id="open-barcode-camera" data-testid="open-barcode-camera">Abrir cámara</button>
     ${cameraError ? `<p class="error" data-testid="camera-error">${escapeHtml(cameraError)}</p>` : ""}
     <label>Código</label>
@@ -980,6 +1228,7 @@ function bindGate(): void {
     savePin.onclick = async () => {
       const pin = app.querySelector<HTMLInputElement>("#pin")?.value ?? "";
       const pin2 = app.querySelector<HTMLInputElement>("#pin2")?.value ?? "";
+      pinDraft = pin;
       const problem = secretProblem(pin, pin2);
       const error = app.querySelector("#gate-error");
       if (problem) {
@@ -1059,10 +1308,43 @@ function bindGate(): void {
       }
     };
   }
+  const pinInput = app.querySelector<HTMLInputElement>("#pin");
+  const strength = app.querySelector("#pin-strength");
+  if (pinInput && strength) {
+    const paint = () => {
+      const info = secretStrength(pinInput.value);
+      strength.setAttribute("data-score", String(info.score));
+      strength.textContent = `${info.label}. ${info.hint}`;
+    };
+    pinInput.oninput = paint;
+    paint();
+  }
   const lockDelete = app.querySelector<HTMLButtonElement>("#lock-delete");
   if (lockDelete) {
-    lockDelete.onclick = async () => {
-      if (!confirm("Se borrarán todos los datos de este teléfono. ¿Continuar?")) return;
+    lockDelete.onclick = () => {
+      confirmDelete = "lock";
+      render();
+    };
+  }
+  const lockDeleteCancel = app.querySelector<HTMLButtonElement>("#lock-delete-cancel");
+  if (lockDeleteCancel) {
+    lockDeleteCancel.onclick = () => {
+      confirmDelete = null;
+      render();
+    };
+  }
+  const lockDeleteCheck = app.querySelector<HTMLInputElement>("#lock-delete-check");
+  const lockDeleteGo = app.querySelector<HTMLButtonElement>("#lock-delete-go");
+  if (lockDeleteCheck && lockDeleteGo) {
+    lockDeleteCheck.onchange = () => {
+      lockDeleteGo.disabled = !lockDeleteCheck.checked;
+    };
+    lockDeleteGo.onclick = async () => {
+      if (!lockDeleteCheck.checked) {
+        const error = app.querySelector("#gate-error");
+        if (error) error.textContent = "Marca la casilla para confirmar el borrado.";
+        return;
+      }
       await deleteAllData();
       location.reload();
     };
@@ -1154,7 +1436,17 @@ function bind(): void {
         draftCooked = "";
         screen = { name: "recipe" };
       }
-      if (go === "custom") screen = { name: "custom" };
+      if (go === "custom") {
+        customDraft = null;
+        screen = { name: "custom" };
+      }
+      if (go === "quick") screen = { name: "quick" };
+      if (go === "estimate") {
+        estimateName = query;
+        estimateResult = null;
+        estimateError = "";
+        screen = { name: "estimate" };
+      }
       if (go === "settings") screen = { name: "settings" };
       if (go === "appearance") screen = { name: "appearance" };
       if (go === "sources") screen = { name: "sources" };
@@ -1206,8 +1498,11 @@ function bind(): void {
       const list = app.querySelector(".search-list");
       if (!list) return;
       const results = searchFoods(allFoods(), query);
-      list.innerHTML = `${results.map(foodButton).join("") || `<p class="subtle">No hay coincidencias en la base guardada.</p>`}${offResults.map(foodButton).join("")}`;
+      list.innerHTML = `${results.map(foodButton).join("") || (query.trim() ? "" : `<p class="subtle">Escribe un alimento para buscar.</p>`)}${offResults.map(foodButton).join("")}`;
+      const slot = app.querySelector("#missing-slot");
+      if (slot) slot.innerHTML = query.trim() && !results.length && !offResults.length ? missingFoodPaths(query) : "";
       bindFoodButtons();
+      bindMissingPaths();
       q.focus();
       q.setSelectionRange(q.value.length, q.value.length);
     };
@@ -1240,6 +1535,9 @@ function bind(): void {
   bindPortion();
   bindPhoto();
   bindCustom();
+  bindQuick();
+  bindEstimate();
+  bindMissingPaths();
   bindRecipe();
   bindReference();
   bindSettings();
@@ -1305,7 +1603,61 @@ function bindFoodButtons(): void {
 }
 
 function findFood(id: string): Food | undefined {
-  return allFoods().find((food) => food.id === id) ?? offResults.find((food) => food.id === id);
+  const recent = isUnlocked() ? settings().recentFoods.find((item) => item.foodId === id) : undefined;
+  return allFoods().find((food) => food.id === id) ?? offResults.find((food) => food.id === id) ?? (recent ? recentAsFood(recent) : undefined);
+}
+
+function missingName(): string {
+  return app.querySelector<HTMLElement>("[data-missing-name]")?.dataset.missingName || query;
+}
+
+function bindMissingPaths(): void {
+  const recipe = app.querySelector<HTMLButtonElement>("#path-recipe");
+  if (recipe) {
+    recipe.onclick = () => {
+      draftRecipe = [];
+      draftName = missingName();
+      draftCooked = "";
+      screen = { name: "recipe" };
+      render();
+    };
+  }
+  const label = app.querySelector<HTMLButtonElement>("#path-label");
+  if (label) {
+    label.onclick = () => {
+      customDraft = {
+        name: missingName(),
+        kcal: "",
+        protein: "",
+        carbs: "",
+        fat: "",
+        fiber: "",
+        mode: "100",
+        serving: "100",
+        estimate: false,
+        note: "",
+      };
+      screen = { name: "custom" };
+      render();
+    };
+  }
+  const quick = app.querySelector<HTMLButtonElement>("#path-quick");
+  if (quick) {
+    quick.onclick = () => {
+      screen = { name: "quick" };
+      render();
+    };
+  }
+  const estimate = app.querySelector<HTMLButtonElement>("#path-estimate");
+  if (estimate) {
+    estimate.onclick = () => {
+      estimateName = missingName();
+      estimateResult = null;
+      estimateError = "";
+      screen = { name: "estimate" };
+      render();
+    };
+  }
 }
 
 function entryToFood(entry: LogEntry): Food {
@@ -1374,8 +1726,20 @@ function bindPortion(): void {
       };
       const next = state();
       const entries = current.entry ? next.entries.map((item) => (item.id === entry.id ? entry : item)) : [...next.entries, entry];
-      await saveState({ ...next, entries });
+      await saveState({
+        ...next,
+        entries,
+        settings: { ...next.settings, recentFoods: rememberRecent(next.settings.recentFoods, food, value) },
+      });
       screen = { name: "tab", tab: "hoy" };
+      render();
+    };
+  }
+  const fav = app.querySelector<HTMLButtonElement>("#toggle-fav");
+  if (fav && screen.name === "portion") {
+    fav.onclick = async () => {
+      const next = state();
+      await saveState({ ...next, settings: { ...next.settings, favoriteIds: toggleFavorite(next.settings.favoriteIds, food.id) } });
       render();
     };
   }
@@ -1386,18 +1750,39 @@ async function recognizeFile(file: File): Promise<void> {
   releaseCamera();
   photoError = "";
   identified = [];
+  labelDraft = null;
   busy = true;
-  if (photoPreview) URL.revokeObjectURL(photoPreview);
-  photoPreview = URL.createObjectURL(file);
+  if (photoPreview.startsWith("blob:")) URL.revokeObjectURL(photoPreview);
+  photoPreview = "";
   render();
   try {
     const image = await fileToJpegBase64(file);
-    const items = await identifyFoods(image.base64, image.mimeType, settings().geminiKey);
-    identified = items.map((item) => ({
-      ...item,
-      matches: searchFoods(allFoods(), item.name, 5),
-    }));
-    if (!identified.length) photoError = "No reconocí alimentos. Prueba otra foto o busca a mano.";
+    photoPreview = `data:image/jpeg;base64,${image.base64}`;
+    render();
+    if (photoMode === "etiqueta") {
+      const reading = await readNutritionLabel(image.base64, image.mimeType, settings().geminiKey);
+      labelDraft = reading;
+      customDraft = {
+        name: reading.name,
+        kcal: String(reading.kcal),
+        protein: reading.protein === null ? "" : String(reading.protein),
+        carbs: reading.carbs === null ? "" : String(reading.carbs),
+        fat: reading.fat === null ? "" : String(reading.fat),
+        fiber: reading.fiber === null ? "" : String(reading.fiber),
+        mode: reading.perServing ? "serving" : "100",
+        serving: reading.servingGrams ? String(reading.servingGrams) : "100",
+        estimate: false,
+        note: "Valores leídos de la foto de la etiqueta. Revísalos y corrígelos antes de guardar.",
+      };
+      screen = { name: "custom" };
+    } else {
+      const items = await identifyFoods(image.base64, image.mimeType, settings().geminiKey);
+      identified = items.map((item) => ({
+        ...item,
+        matches: searchFoods(allFoods(), item.name, 5),
+      }));
+      if (!identified.length) photoError = "No reconocí alimentos. Puedes buscar a mano, leer una etiqueta o sumar kcal.";
+    }
   } catch (error) {
     photoError = error instanceof Error ? error.message : "No se pudo leer la foto.";
   } finally {
@@ -1408,6 +1793,20 @@ async function recognizeFile(file: File): Promise<void> {
 }
 
 function bindPhoto(): void {
+  const modePlate = app.querySelector<HTMLButtonElement>("#mode-plato");
+  if (modePlate) {
+    modePlate.onclick = () => {
+      photoMode = "plato";
+      render();
+    };
+  }
+  const modeLabel = app.querySelector<HTMLButtonElement>("#mode-etiqueta");
+  if (modeLabel) {
+    modeLabel.onclick = () => {
+      photoMode = "etiqueta";
+      render();
+    };
+  }
   const consent = app.querySelector<HTMLButtonElement>("#consent-accept");
   if (consent) {
     consent.onclick = async () => {
@@ -1483,7 +1882,7 @@ function bindCustom(): void {
   const save = app.querySelector<HTMLButtonElement>("#save-custom");
   if (!save) return;
   save.onclick = async () => {
-    const name = app.querySelector<HTMLInputElement>("#c-name")?.value.trim() ?? "";
+    const name = (app.querySelector<HTMLInputElement>("#c-name")?.value ?? "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
     const kcal = numberOrNull("#c-kcal");
     if (!name || kcal === null || kcal < 0 || kcal > 900) return;
     let nutrients: Nutrients = {
@@ -1498,18 +1897,89 @@ function bindCustom(): void {
       const serving = Number(app.querySelector<HTMLInputElement>("#c-serving")?.value);
       nutrients = perServingToPer100(nutrients, serving);
     }
+    const estimate = Boolean(customDraft?.estimate || screen.name === "estimate");
     const food: CustomFood = {
       id: `custom-${uid()}`,
       name: name.slice(0, 120),
       ...nutrients,
-      source: "Etiqueta del producto, ingresada por ti",
+      source: estimate ? "Estimación de IA, revisada por ti" : "Etiqueta del producto, ingresada por ti",
       sourceId: "Alimento propio",
+      note: estimate ? "Estimación de IA por 100 g. No es un dato de laboratorio." : customDraft?.note || undefined,
       custom: true,
     };
     const next = state();
     await saveState({ ...next, customFoods: [...next.customFoods, food] });
-    screen = { name: "tab", tab: "mas" };
+    customDraft = null;
+    estimateResult = null;
+    screen = { name: "portion", food, meal: pendingMeal };
     render();
+  };
+}
+
+function bindQuick(): void {
+  const save = app.querySelector<HTMLButtonElement>("#save-quick");
+  if (!save) return;
+  save.onclick = async () => {
+    const name = (app.querySelector<HTMLInputElement>("#q-name")?.value ?? "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
+    const kcal = numberOrNull("#q-kcal");
+    const gramsRaw = numberOrNull("#q-grams");
+    const meal = (app.querySelector<HTMLSelectElement>("#q-meal")?.value ?? pendingMeal) as MealId;
+    if (!name || kcal === null || kcal < 0 || kcal > 5000) return;
+    const grams = gramsRaw && gramsRaw > 0 ? gramsRaw : 100;
+    const entry: LogEntry = {
+      id: uid(),
+      date,
+      meal,
+      foodId: `quick-${uid()}`,
+      name: name.slice(0, 120),
+      grams,
+      nutrients: {
+        kcal,
+        protein: numberOrNull("#q-protein"),
+        carbs: numberOrNull("#q-carbs"),
+        fat: numberOrNull("#q-fat"),
+        fiber: null,
+      },
+      source: "Registro rápido, kcal escritas por ti",
+      sourceId: "Rápido",
+    };
+    const next = state();
+    await saveState({ ...next, entries: [...next.entries, entry] });
+    flash = "Calorías agregadas.";
+    screen = { name: "tab", tab: "hoy" };
+    render();
+  };
+}
+
+function bindEstimate(): void {
+  const run = app.querySelector<HTMLButtonElement>("#run-estimate");
+  if (!run) return;
+  run.onclick = async () => {
+    estimateName = app.querySelector<HTMLInputElement>("#est-name")?.value.trim() ?? "";
+    estimateError = "";
+    estimateResult = null;
+    busy = true;
+    render();
+    try {
+      estimateResult = await estimateFoodPer100(estimateName, settings().geminiKey);
+      customDraft = {
+        name: estimateResult.name,
+        kcal: String(estimateResult.kcal),
+        protein: estimateResult.protein === null ? "" : String(estimateResult.protein),
+        carbs: estimateResult.carbs === null ? "" : String(estimateResult.carbs),
+        fat: estimateResult.fat === null ? "" : String(estimateResult.fat),
+        fiber: estimateResult.fiber === null ? "" : String(estimateResult.fiber),
+        mode: "100",
+        serving: "100",
+        estimate: true,
+        note: estimateResult.note,
+      };
+    } catch (error) {
+      estimateError = error instanceof Error ? error.message : "No se pudo estimar.";
+    } finally {
+      busy = false;
+      render();
+    }
   };
 }
 
@@ -1561,7 +2031,7 @@ function bindRecipe(): void {
     const save = app.querySelector<HTMLButtonElement>("#save-recipe");
     if (save) {
       save.onclick = async () => {
-        const name = app.querySelector<HTMLInputElement>("#r-name")?.value.trim() ?? "";
+        const name = (app.querySelector<HTMLInputElement>("#r-name")?.value ?? "").replace(/[<>]/g, "").replace(/\s+/g, " ").trim().slice(0, 120);
         const cookedWeight = Number(app.querySelector<HTMLInputElement>("#r-cooked")?.value);
         if (!name || !draftRecipe.length || !Number.isFinite(cookedWeight) || cookedWeight <= 0) return;
         const recipe: Recipe = {
@@ -1705,6 +2175,53 @@ function bindAppearance(): void {
   if (nameInput) {
     nameInput.onchange = () => void saveAppearancePatch({ displayName: nameInput.value });
   }
+  const bgFile = app.querySelector<HTMLInputElement>("#bg-file");
+  if (bgFile) {
+    bgFile.addEventListener("pointerdown", () => markPhotoPick());
+    bgFile.onchange = async () => {
+      const file = bgFile.files?.[0];
+      finishPhotoPick();
+      if (!file) return;
+      try {
+        const image = await fileToSafeBackground(file);
+        const next = state();
+        await saveState({ ...next, settings: { ...next.settings, backgroundImage: image } });
+        syncAppearance();
+        flash = "Fondo guardado en este teléfono.";
+      } catch (error) {
+        flash = error instanceof Error ? error.message : "No se pudo usar esa imagen.";
+      }
+      render();
+    };
+  }
+  const overlay = app.querySelector<HTMLInputElement>("#bg-overlay");
+  if (overlay) {
+    overlay.onchange = async () => {
+      const next = state();
+      const value = Number(overlay.value);
+      await saveState({ ...next, settings: { ...next.settings, backgroundOverlay: Number.isFinite(value) ? value : 55 } });
+      syncAppearance();
+      render();
+    };
+  }
+  const clearBg = app.querySelector<HTMLButtonElement>("#bg-clear");
+  if (clearBg) {
+    clearBg.onclick = async () => {
+      const next = state();
+      await saveState({ ...next, settings: { ...next.settings, backgroundImage: "" } });
+      syncAppearance();
+      flash = "Fondo propio quitado.";
+      render();
+    };
+  }
+  app.querySelectorAll<HTMLInputElement>("[data-hoy]").forEach((input) => {
+    input.onchange = async () => {
+      const next = state();
+      const hoy = { ...sanitizeHoySections(next.settings.hoySections), [input.dataset.hoy as string]: input.checked };
+      await saveState({ ...next, settings: { ...next.settings, hoySections: sanitizeHoySections(hoy) } });
+      render();
+    };
+  });
 }
 
 function bindSettings(): void {
@@ -1772,8 +2289,27 @@ function bindSettings(): void {
   }
   const deleteBtn = app.querySelector<HTMLButtonElement>("#delete-all");
   if (deleteBtn) {
-    deleteBtn.onclick = async () => {
-      if (!confirm("Se borrarán todos los datos de este teléfono. ¿Continuar?")) return;
+    deleteBtn.onclick = () => {
+      confirmDelete = "settings";
+      render();
+    };
+  }
+  const settingsCancel = app.querySelector<HTMLButtonElement>("#settings-delete-cancel");
+  if (settingsCancel) {
+    settingsCancel.onclick = () => {
+      confirmDelete = null;
+      render();
+    };
+  }
+  const settingsGo = app.querySelector<HTMLButtonElement>("#settings-delete-go");
+  if (settingsGo) {
+    settingsGo.onclick = async () => {
+      const checked = app.querySelector<HTMLInputElement>("#settings-delete-check")?.checked;
+      if (!checked) {
+        flash = "Marca la casilla para confirmar el borrado.";
+        render();
+        return;
+      }
       await deleteAllData();
       location.reload();
     };
@@ -1861,12 +2397,28 @@ async function attachBarcode(): Promise<void> {
   const video = app.querySelector<HTMLVideoElement>("#cam");
   if (!video || !cameraStream || screen.name !== "barcode") return;
   scanner?.stop();
+  video.setAttribute("playsinline", "true");
+  video.setAttribute("webkit-playsinline", "true");
+  video.muted = true;
+  video.playsInline = true;
+  const started = Date.now();
+  while ((!video.videoWidth || !video.videoHeight) && Date.now() - started < 4000) {
+    await new Promise((resolve) => window.setTimeout(resolve, 80));
+  }
+  if (!video.videoWidth || !video.videoHeight || screen.name !== "barcode") return;
+  BrowserCodeReader.drawImageOnCanvas = (canvasElementContext, srcElement) => {
+    if (srcElement instanceof HTMLVideoElement) {
+      canvasElementContext.drawImage(srcElement, 0, 0, srcElement.videoWidth, srcElement.videoHeight);
+      return;
+    }
+    canvasElementContext.drawImage(srcElement, 0, 0);
+  };
   const reader = new BrowserMultiFormatReader();
   try {
     scanner = await reader.decodeFromVideoElement(video, (result) => {
       if (!result) return;
       const input = app.querySelector<HTMLInputElement>("#barcode");
-      if (input) input.value = result.getText();
+      if (input) input.value = result.getText().replace(/\D/g, "").slice(0, 32);
     });
   } catch {
     /* El código también se puede escribir. */

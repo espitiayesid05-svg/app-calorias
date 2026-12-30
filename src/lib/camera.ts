@@ -39,8 +39,13 @@ export async function startCamera(video: HTMLVideoElement): Promise<MediaStream>
       const stream = await navigator.mediaDevices.getUserMedia(constraints);
       video.setAttribute("playsinline", "true");
       video.setAttribute("webkit-playsinline", "true");
+      video.setAttribute("autoplay", "true");
+      video.setAttribute("muted", "true");
+      video.setAttribute("disablepictureinpicture", "true");
       video.muted = true;
       video.playsInline = true;
+      video.autoplay = true;
+      video.disablePictureInPicture = true;
       video.srcObject = stream;
       await video.play();
       return stream;

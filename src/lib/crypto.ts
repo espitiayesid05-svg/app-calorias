@@ -103,6 +103,31 @@ export async function unlockVault(secret: string, meta: VaultMeta): Promise<Cryp
   return key;
 }
 
+export function secretStrength(secret: string): { score: 0 | 1 | 2 | 3; label: string; hint: string } {
+  const value = secret.trim();
+  if (value.length < MIN_SECRET_LENGTH) {
+    return { score: 0, label: "Muy corta", hint: "Usa al menos 6 caracteres. Mejor una frase de varias palabras." };
+  }
+  const digitsOnly = /^\d+$/.test(value);
+  const hasLetter = /\p{L}/u.test(value);
+  const hasNumber = /\d/.test(value);
+  const hasSymbol = /[^\p{L}\d\s]/u.test(value);
+  const words = value.split(/\s+/).filter(Boolean);
+  if (value.length >= 12 || words.length >= 3 || (value.length >= 10 && hasLetter && (hasNumber || hasSymbol))) {
+    return { score: 3, label: "Fuerte", hint: "Buena frase o PIN largo. No la compartas ni la reutilices." };
+  }
+  if (value.length >= 8 && !digitsOnly) {
+    return { score: 2, label: "Aceptable", hint: "Puedes alargarla con otra palabra o un número para que sea más difícil de adivinar." };
+  }
+  return {
+    score: 1,
+    label: "Débil",
+    hint: digitsOnly
+      ? "Un PIN solo de números se adivina fácil. Prefiere una frase de 10 caracteres o más."
+      : "Alárgala. Una frase de varias palabras protege mejor el registro cifrado.",
+  };
+}
+
 export function secretProblem(secret: string, confirm: string): string | null {
   if (secret.length < MIN_SECRET_LENGTH) {
     return `Usa al menos ${MIN_SECRET_LENGTH} caracteres. Una frase es más segura que un PIN corto.`;

@@ -35,8 +35,9 @@ describe("apariencia", () => {
     expect(headerTitle("")).toBe("Mi Plato");
     expect(headerTitle("Yesid")).toBe("Yesid");
     expect(resolveMode("automatico", true)).toBe("dark");
-    expect(appearanceFromSettings({ theme: "nope" as never }).theme).toBe("calle");
-    expect(DEFAULT_APPEARANCE.theme).toBe("calle");
+    expect(appearanceFromSettings({ theme: "nope" as never }).theme).toBe("cobalto");
+    expect(appearanceFromSettings({ theme: "calle" as never }).theme).toBe("cobalto");
+    expect(DEFAULT_APPEARANCE.theme).toBe("cobalto");
     expect(DEFAULT_APPEARANCE.colorMode).toBe("oscuro");
   });
 
@@ -86,6 +87,9 @@ describe("apariencia", () => {
   });
 
   it("incluye temas urbanos y deja los anteriores", () => {
-    expect(THEME_IDS).toEqual(expect.arrayContaining(["calle", "neon", "metro", "arena", "tinta"]));
+    expect(THEME_IDS).toEqual(expect.arrayContaining(["cobalto", "magenta", "arena", "tinta"]));
+    expect(THEME_IDS).not.toContain("calle");
+    expect(THEME_IDS).not.toContain("neon");
+    expect(THEME_IDS).not.toContain("metro");
   });
 });

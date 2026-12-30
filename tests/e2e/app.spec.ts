@@ -74,6 +74,18 @@ test("recorre los flujos principales en el celular", async ({ page, context }) =
   await onboard(page);
 
   await page.getByTestId("tab-buscar").click();
+  await page.getByTestId("search").fill("xyzzy-alimento-inventado");
+  await expect(page.getByTestId("missing-food")).toBeVisible();
+  await expect(page.getByTestId("path-recipe")).toBeVisible();
+  await expect(page.getByTestId("path-label")).toBeVisible();
+  await expect(page.getByTestId("path-quick")).toBeVisible();
+  await page.getByTestId("path-quick").click();
+  await page.getByTestId("quick-name").fill("Caldo de la casa");
+  await page.getByTestId("quick-kcal").fill("180");
+  await page.getByTestId("save-quick").click();
+  await expect(page.locator(".meal").getByText("Caldo de la casa")).toBeVisible();
+
+  await page.getByTestId("tab-buscar").click();
   await page.getByTestId("search").fill("ajiaco");
   await expect(page.getByTestId("food-ref-ajiaco")).toBeVisible();
   await expect(page.getByText("receta de referencia").first()).toBeVisible();
@@ -90,7 +102,7 @@ test("recorre los flujos principales en el celular", async ({ page, context }) =
   await page.getByTestId("grams").fill("250");
   await expect(page.getByTestId("portion-kcal")).not.toHaveText("0 kcal");
   await page.getByTestId("save-portion").click();
-  await expect(page.getByText("Ajiaco santafereño")).toBeVisible();
+  await expect(page.locator(".meal").getByText("Ajiaco santafereño")).toBeVisible();
   await expect(page.getByTestId("day-kcal")).not.toHaveText("0");
   await expect
     .poll(async () => Number(await page.getByTestId("day-kcal").innerText()))
@@ -144,7 +156,7 @@ test("recorre los flujos principales en el celular", async ({ page, context }) =
   await expect(page.getByTestId("tab-hoy")).toBeVisible({ timeout: 30_000 });
   await page.getByTestId("tab-hoy").click();
   await expect(page.getByTestId("day-kcal")).toBeVisible();
-  await expect(page.getByText("Ajiaco santafereño")).toBeVisible();
+  await expect(page.locator(".meal").getByText("Ajiaco santafereño")).toBeVisible();
 
   await page.getByTestId("tab-mas").click();
   await page.getByTestId("go-appearance").click();
@@ -238,8 +250,9 @@ test("recorre los flujos principales en el celular", async ({ page, context }) =
   expect(backup.encrypted).toBe(true);
   expect(backup.version).toBe(2);
 
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByTestId("delete-all").click();
+  await page.getByTestId("settings-delete-check").check();
+  await page.getByTestId("settings-delete-go").click();
   await expect(page.getByTestId("privacy-notice")).toBeVisible({ timeout: 30_000 });
   await page.getByTestId("privacy-check").check();
   await page.getByTestId("privacy-accept").click();
@@ -247,15 +260,17 @@ test("recorre los flujos principales en el celular", async ({ page, context }) =
   await page.getByTestId("restore-pin").fill(PIN);
   await page.getByTestId("restore-file").setInputFiles(backupPath!);
   await expect(page.getByTestId("day-kcal")).toBeVisible({ timeout: 30_000 });
-  await expect(page.getByText("Ajiaco santafereño")).toBeVisible();
+  await expect(page.locator(".meal").getByText("Ajiaco santafereño")).toBeVisible();
   await page.getByTestId("tab-mas").click();
   await page.getByTestId("go-settings").click();
   await expect(page.getByTestId("gemini-key")).toHaveValue("");
 
-  page.once("dialog", (dialog) => dialog.accept());
   await page.getByTestId("tab-mas").click();
   await page.getByTestId("go-settings").click();
   await page.getByTestId("delete-all").click();
+  await expect(page.getByTestId("settings-delete-go")).toBeVisible();
+  await page.getByTestId("settings-delete-check").check();
+  await page.getByTestId("settings-delete-go").click();
   await expect(page.getByTestId("privacy-notice")).toBeVisible({ timeout: 30_000 });
 });
 
@@ -286,6 +301,23 @@ test("explica en español si niegan la cámara", async ({ page }) => {
   await expect(page.getByTestId("barcode")).toBeVisible();
 });
 
+test("pide confirmación antes de borrar desde la pantalla de bloqueo", async ({ page }) => {
+  await onboard(page);
+  await page.reload();
+  await expect(page.getByTestId("unlock-btn")).toBeVisible();
+  await page.getByTestId("lock-delete").click();
+  await expect(page.getByTestId("lock-delete-confirm")).toBeVisible();
+  await expect(page.getByTestId("lock-delete-go")).toBeDisabled();
+  await page.getByTestId("lock-delete-go").click({ force: true });
+  await expect(page.getByTestId("unlock-btn")).toBeVisible();
+  await page.getByTestId("lock-delete-check").check();
+  await expect(page.getByTestId("lock-delete-go")).toBeEnabled();
+  await page.getByTestId("lock-delete-cancel").click();
+  await expect(page.getByTestId("lock-delete-confirm")).toHaveCount(0);
+  await unlock(page);
+  await expect(page.getByTestId("day-kcal")).toBeVisible();
+});
+
 test.describe("sin conexión", () => {
   test.use({ serviceWorkers: "allow" });
 
@@ -295,7 +327,7 @@ test.describe("sin conexión", () => {
   await page.getByTestId("search").fill("ajiaco");
   await page.getByTestId("food-ref-ajiaco").click();
   await page.getByTestId("save-portion").click();
-  await expect(page.getByText("Ajiaco santafereño")).toBeVisible();
+  await expect(page.locator(".meal").getByText("Ajiaco santafereño")).toBeVisible();
   await page.evaluate(async () => {
     const registration = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
     await registration.update();
@@ -307,6 +339,6 @@ test.describe("sin conexión", () => {
   await page.reload();
   await expect(page.getByTestId("unlock-btn")).toBeVisible({ timeout: 20_000 });
   await unlock(page);
-  await expect(page.getByText("Ajiaco santafereño")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator(".meal").getByText("Ajiaco santafereño")).toBeVisible({ timeout: 30_000 });
   });
 });

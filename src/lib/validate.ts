@@ -1,7 +1,14 @@
 import { sanitizeAppearance } from "./appearance";
+import {
+  sanitizeBackgroundImage,
+  sanitizeFavoriteIds,
+  sanitizeHoySections,
+  sanitizeOverlay,
+  sanitizeRecentFoods,
+} from "./personal";
 import type { BackupPayload, CustomFood, LogEntry, Nutrients, Recipe, Settings } from "./types";
 
-const MAX_BACKUP_CHARS = 2_000_000;
+const MAX_BACKUP_CHARS = 3_000_000;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -48,10 +55,10 @@ function entryOf(value: unknown): LogEntry | null {
   if (!isRecord(value)) return null;
   const id = text(value.id, 80);
   const date = text(value.date, 12);
-  const name = text(value.name, 120);
+  const name = sanitizeLabel(value.name, 120) || null;
   const foodId = text(value.foodId, 80);
-  const source = text(value.source, 160);
-  const sourceId = text(value.sourceId, 80);
+  const source = sanitizeLabel(value.source, 160) || null;
+  const sourceId = sanitizeLabel(value.sourceId, 80) || null;
   const grams = finiteNumber(value.grams, 0, 5000);
   const nutrients = nutrientsOf(value.nutrients);
   const meal = value.meal;
@@ -65,15 +72,19 @@ function entryOf(value: unknown): LogEntry | null {
 function customOf(value: unknown): CustomFood | null {
   if (!isRecord(value)) return null;
   const id = text(value.id, 80);
-  const name = text(value.name, 120);
+  const name = sanitizeLabel(value.name, 120) || null;
   const nutrients = nutrientsOf(value);
   if (!id || !name || !nutrients) return null;
+  const source = sanitizeLabel(value.source, 160) || "Etiqueta del producto, ingresada por ti";
+  const sourceId = sanitizeLabel(value.sourceId, 80) || "Alimento propio";
+  const note = typeof value.note === "string" ? sanitizeLabel(value.note, 180) : "";
   return {
     id,
     name,
     ...nutrients,
-    source: "Etiqueta del producto, ingresada por ti",
-    sourceId: "Alimento propio",
+    source,
+    sourceId,
+    note: note || undefined,
     custom: true,
   };
 }
@@ -81,18 +92,18 @@ function customOf(value: unknown): CustomFood | null {
 function recipeOf(value: unknown): Recipe | null {
   if (!isRecord(value) || !Array.isArray(value.ingredients)) return null;
   const id = text(value.id, 80);
-  const name = text(value.name, 120);
+  const name = sanitizeLabel(value.name, 120) || null;
   const cookedWeight = finiteNumber(value.cookedWeight, 1, 20000);
   if (!id || !name || cookedWeight === null || value.ingredients.length > 40) return null;
   const ingredients = [];
   for (const item of value.ingredients) {
     if (!isRecord(item)) return null;
     const foodId = text(item.foodId, 80);
-    const itemName = text(item.name, 120);
+    const itemName = sanitizeLabel(item.name, 120) || null;
     const grams = finiteNumber(item.grams, 0, 5000);
     const per100 = nutrientsOf(item.per100);
-    const source = text(item.source, 160) ?? "Receta";
-    const sourceId = text(item.sourceId, 80) ?? foodId ?? "";
+    const source = sanitizeLabel(item.source, 160) || "Receta";
+    const sourceId = sanitizeLabel(item.sourceId, 80) || foodId || "";
     if (!foodId || !itemName || grams === null || !per100) return null;
     ingredients.push({ foodId, name: itemName, grams, per100, source, sourceId });
   }
@@ -125,6 +136,11 @@ export function validatePayload(value: unknown): BackupPayload {
     photoConsent: settingsIn.photoConsent === true,
     privacyAccepted: true,
     ...appearance,
+    backgroundImage: sanitizeBackgroundImage(settingsIn.backgroundImage),
+    backgroundOverlay: sanitizeOverlay(settingsIn.backgroundOverlay),
+    hoySections: sanitizeHoySections(settingsIn.hoySections),
+    favoriteIds: sanitizeFavoriteIds(settingsIn.favoriteIds),
+    recentFoods: sanitizeRecentFoods(settingsIn.recentFoods),
   };
   return {
     settings,
@@ -153,6 +169,6 @@ export function isEncryptedBackup(value: unknown): value is {
     typeof value.kdf.salt === "string" &&
     typeof value.blob.iv === "string" &&
     typeof value.blob.data === "string" &&
-    value.blob.data.length < MAX_BACKUP_CHARS
+    value.blob.data.length < MAX_BACKUP_CHARS * 2
   );
 }

@@ -5,6 +5,13 @@ import { DEFAULT_SETTINGS, type CustomFood, type EncryptedBackup, type LogEntry,
 import { isEncryptedBackup, parseBackupText, validatePayload } from "./validate";
 import { validateProfile, validateWeights } from "./profile-validate";
 import { appearanceFromSettings } from "./appearance";
+import {
+  sanitizeBackgroundImage,
+  sanitizeFavoriteIds,
+  sanitizeHoySections,
+  sanitizeOverlay,
+  sanitizeRecentFoods,
+} from "./personal";
 
 const DB_NAME = "mi-plato";
 const DB_VERSION = 2;
@@ -172,7 +179,16 @@ function normalizeState(value: Partial<VaultState> | null | undefined): VaultSta
   const base = emptyState();
   if (!value) return base;
   return {
-    settings: { ...DEFAULT_SETTINGS, ...(value.settings ?? {}), ...appearanceFromSettings(value.settings) },
+    settings: {
+      ...DEFAULT_SETTINGS,
+      ...(value.settings ?? {}),
+      ...appearanceFromSettings(value.settings),
+      backgroundImage: sanitizeBackgroundImage(value.settings?.backgroundImage),
+      backgroundOverlay: sanitizeOverlay(value.settings?.backgroundOverlay),
+      hoySections: sanitizeHoySections(value.settings?.hoySections),
+      favoriteIds: sanitizeFavoriteIds(value.settings?.favoriteIds),
+      recentFoods: sanitizeRecentFoods(value.settings?.recentFoods),
+    },
     entries: Array.isArray(value.entries) ? value.entries : [],
     customFoods: Array.isArray(value.customFoods) ? value.customFoods : [],
     recipes: Array.isArray(value.recipes) ? value.recipes : [],
@@ -255,6 +271,11 @@ export async function exportEncryptedBackup(secret: string): Promise<EncryptedBa
       textSize: memory.settings.textSize,
       displayName: memory.settings.displayName,
       reduceMotion: memory.settings.reduceMotion,
+      backgroundImage: memory.settings.backgroundImage,
+      backgroundOverlay: memory.settings.backgroundOverlay,
+      hoySections: memory.settings.hoySections,
+      favoriteIds: memory.settings.favoriteIds,
+      recentFoods: memory.settings.recentFoods,
     },
     entries: memory.entries,
     customFoods: memory.customFoods,

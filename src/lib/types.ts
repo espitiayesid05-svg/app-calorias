@@ -58,10 +58,35 @@ export interface Recipe {
   referenceId?: string;
 }
 
-export type ThemeId = "calle" | "neon" | "metro" | "arena" | "bosque" | "oceano" | "atardecer" | "lavanda" | "tinta";
+export type ThemeId = "cobalto" | "magenta" | "arena" | "bosque" | "oceano" | "atardecer" | "lavanda" | "tinta";
 export type ColorMode = "claro" | "oscuro" | "automatico";
 export type FontId = "sistema" | "source-sans" | "literata" | "nunito" | "ibm-plex" | "fraunces" | "atkinson" | "lexend";
 export type TextSizeId = "pequeno" | "normal" | "grande" | "muy-grande";
+
+export interface HoySections {
+  resumen: boolean;
+  macros: boolean;
+  imc: boolean;
+  favoritos: boolean;
+  recientes: boolean;
+  desayuno: boolean;
+  almuerzo: boolean;
+  onces: boolean;
+  cena: boolean;
+}
+
+export interface RecentFood {
+  foodId: string;
+  name: string;
+  grams: number;
+  kcal: number;
+  protein: number | null;
+  carbs: number | null;
+  fat: number | null;
+  fiber: number | null;
+  source: string;
+  sourceId: string;
+}
 
 export interface Settings {
   goalKcal: number;
@@ -78,6 +103,11 @@ export interface Settings {
   textSize: TextSizeId;
   displayName: string;
   reduceMotion: boolean;
+  backgroundImage: string;
+  backgroundOverlay: number;
+  hoySections: HoySections;
+  favoriteIds: string[];
+  recentFoods: RecentFood[];
 }
 
 export interface BackupPayload {
@@ -113,11 +143,26 @@ export const DEFAULT_SETTINGS: Settings = {
   geminiKey: "",
   photoConsent: false,
   privacyAccepted: false,
-  theme: "calle",
+  theme: "cobalto",
   colorMode: "oscuro",
   accentColor: "",
   typeface: "atkinson",
   textSize: "normal",
   displayName: "",
   reduceMotion: false,
+  backgroundImage: "",
+  backgroundOverlay: 55,
+  hoySections: {
+    resumen: true,
+    macros: true,
+    imc: true,
+    favoritos: true,
+    recientes: true,
+    desayuno: true,
+    almuerzo: true,
+    onces: true,
+    cena: true,
+  },
+  favoriteIds: [],
+  recentFoods: [],
 };

@@ -46,8 +46,8 @@ export function productToFood(product: OffProduct): Food | null {
 }
 
 export async function lookupBarcode(barcode: string): Promise<Food | null> {
-  const code = barcode.replace(/\D/g, "");
-  if (!code) throw new Error("Escribe un código de barras válido.");
+  const code = barcode.replace(/\D/g, "").slice(0, 32);
+  if (code.length < 8) throw new Error("Escribe un código de barras válido.");
   const url = `https://world.openfoodfacts.org/api/v2/product/${code}.json?fields=code,product_name,product_name_es,brands,nutriments`;
   let response: Response;
   try {

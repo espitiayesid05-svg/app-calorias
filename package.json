@@ -1,0 +1,31 @@
+{
+  "name": "mi-plato",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "scan": "node scripts/secret-scan.mjs",
+    "serve:pages": "node scripts/serve-pages.mjs",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "typescript": "^5.9.3",
+    "vite": "^7.3.1",
+    "vitest": "^3.2.4"
+  },
+  "dependencies": {
+    "@fontsource/atkinson-hyperlegible": "^6.0.0",
+    "@fontsource/fraunces": "^6.0.2",
+    "@fontsource/ibm-plex-sans": "^6.0.1",
+    "@fontsource/lexend": "^6.0.1",
+    "@fontsource/literata": "^6.0.2",
+    "@fontsource/nunito": "^6.0.1",
+    "@fontsource/source-sans-3": "^6.0.1",
+    "@zxing/browser": "^0.1.5"
+  }
+}

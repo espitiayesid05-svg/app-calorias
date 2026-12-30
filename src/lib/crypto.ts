@@ -50,7 +50,7 @@ export function newKdfParams(iterations = KDF_ITERATIONS): KdfParams {
   };
 }
 
-export async function deriveKey(secret: string, kdf: KdfParams): Promise<CryptoKey> {
+export async function deriveKey(secret: string, kdf: KdfParams, extractable = false): Promise<CryptoKey> {
   const material = await crypto.subtle.importKey("raw", encoder.encode(secret), "PBKDF2", false, ["deriveKey"]);
   return crypto.subtle.deriveKey(
     {
@@ -61,9 +61,35 @@ export async function deriveKey(secret: string, kdf: KdfParams): Promise<CryptoK
     },
     material,
     { name: "AES-GCM", length: 256 },
+    extractable,
+    extractable ? ["encrypt", "decrypt", "wrapKey"] : ["encrypt", "decrypt"],
+  );
+}
+
+export async function createDeviceWrapKey(): Promise<CryptoKey> {
+  return crypto.subtle.generateKey({ name: "AES-GCM", length: 256 }, false, ["wrapKey", "unwrapKey"]);
+}
+
+export async function wrapVaultKey(vaultKey: CryptoKey, deviceKey: CryptoKey): Promise<SealedBlob> {
+  const iv = randomBytes(12);
+  const wrapped = await crypto.subtle.wrapKey("raw", vaultKey, deviceKey, { name: "AES-GCM", iv });
+  return { iv: bytesToB64(iv), data: bytesToB64(new Uint8Array(wrapped)) };
+}
+
+export async function unwrapVaultKey(blob: SealedBlob, deviceKey: CryptoKey): Promise<CryptoKey> {
+  return crypto.subtle.unwrapKey(
+    "raw",
+    b64ToBytes(blob.data),
+    deviceKey,
+    { name: "AES-GCM", iv: b64ToBytes(blob.iv) },
+    { name: "AES-GCM", length: 256 },
     false,
     ["encrypt", "decrypt"],
   );
+}
+
+export async function importVaultKey(raw: ArrayBuffer): Promise<CryptoKey> {
+  return crypto.subtle.importKey("raw", raw, { name: "AES-GCM", length: 256 }, false, ["encrypt", "decrypt"]);
 }
 
 export async function seal(key: CryptoKey, value: unknown): Promise<SealedBlob> {
@@ -87,13 +113,27 @@ export async function createVault(secret: string): Promise<{ meta: VaultMeta; ke
     throw new Error(`El PIN o la frase debe tener al menos ${MIN_SECRET_LENGTH} caracteres.`);
   }
   const kdf = newKdfParams();
-  const key = await deriveKey(secret, kdf);
+  const extractable = await deriveKey(secret, kdf, true);
+  const raw = await crypto.subtle.exportKey("raw", extractable);
+  const key = await importVaultKey(raw);
   const verifier = await seal(key, { ok: true, app: "mi-plato" });
   return { meta: { version: 1, kdf, verifier }, key };
 }
 
 export async function unlockVault(secret: string, meta: VaultMeta): Promise<CryptoKey> {
-  const key = await deriveKey(secret, meta.kdf);
+  const extractable = await deriveKey(secret, meta.kdf, true);
+  try {
+    const check = await open<{ ok?: boolean; app?: string }>(extractable, meta.verifier);
+    if (!check.ok || check.app !== "mi-plato") throw new Error("bad");
+  } catch {
+    throw new Error("El PIN o la frase no coincide.");
+  }
+  const raw = await crypto.subtle.exportKey("raw", extractable);
+  return importVaultKey(raw);
+}
+
+export async function unlockVaultExtractable(secret: string, meta: VaultMeta): Promise<CryptoKey> {
+  const key = await deriveKey(secret, meta.kdf, true);
   try {
     const check = await open<{ ok?: boolean; app?: string }>(key, meta.verifier);
     if (!check.ok || check.app !== "mi-plato") throw new Error("bad");

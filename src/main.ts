@@ -50,21 +50,32 @@ import {
 import { applyAliases, buildReferenceCatalog } from "./lib/reference";
 import { searchFoods } from "./lib/search";
 import {
+  AUTO_LOCK_CHOICES,
   deleteAllData,
   exportEncryptedBackup,
+  flushVault,
+  forgetOpenSession,
   getState,
   importEncryptedBackup,
   isUnlocked,
+  lockAndForgetSession,
   lockSession,
   readLegacy,
   readLockout,
+  readSessionPrefs,
   readVaultMeta,
+  rememberOpenSession,
+  requestPersistentStorage,
+  restoreOpenSession,
   saveState,
   setupVault,
+  shiftISO,
   todayISO,
   uid,
   unlockSession,
   writeLockout,
+  writeSessionPrefs,
+  type SessionPrefs,
   type LegacySnapshot,
   type VaultState,
 } from "./lib/storage";
@@ -94,8 +105,8 @@ type Screen =
   | { name: "appearance" };
 
 const app = document.querySelector<HTMLDivElement>("#app")!;
-const IDLE_MS = 5 * 60_000;
-const HIDDEN_LOCK_MS = 60_000;
+let sessionPrefs: SessionPrefs = { keepOpen: true, autoLockMs: 5 * 60_000 };
+let persistAsked = false;
 
 let foods: Food[] = [];
 let referenceRecipes: Recipe[] = [];
@@ -273,10 +284,12 @@ function markPhotoPick(): void {
 
 function scheduleHiddenLock(): void {
   window.clearTimeout(hiddenTimer);
-  if (document.hidden && isUnlocked() && !holdAutoLock()) {
+  if (document.hidden && isUnlocked() && !sessionPrefs.keepOpen && !holdAutoLock()) {
     hiddenTimer = window.setTimeout(() => {
-      if (document.hidden && isUnlocked() && !holdAutoLock()) lockNowFn("La app se bloqueó al salir.");
-    }, HIDDEN_LOCK_MS);
+      if (document.hidden && isUnlocked() && !sessionPrefs.keepOpen && !holdAutoLock()) {
+        void lockAndForgetSession().then(() => lockNowFn("La app se bloqueó al salir."));
+      }
+    }, autoLockDelay());
   }
 }
 
@@ -542,12 +555,18 @@ function viewToday(): string {
     <header class="top">
       <div>
         ${brandHeading(settings().displayName.trim() || "Mi Plato", "header-name")}
-        <p class="subtle">${settings().displayName ? "Mi Plato · " : ""}Lo que comes hoy, cifrado en tu teléfono.</p>
+        <p class="subtle">${settings().displayName ? "Mi Plato · " : ""}${date === todayISO() ? "Lo que comes hoy, cifrado en tu teléfono." : "Estás viendo un día anterior. Puedes volver a Hoy."}</p>
       </div>
-      <label class="day-field">Fecha
-        <input class="day-input" type="date" id="day" data-testid="day" value="${escapeHtml(date)}" />
-      </label>
     </header>
+    <div class="day-nav" data-testid="day-nav">
+      <button class="icon-btn" id="day-prev" data-testid="day-prev" aria-label="Día anterior">←</button>
+      <label class="day-field">Fecha
+        <input class="day-input" type="date" id="day" data-testid="day" max="${todayISO()}" value="${escapeHtml(date)}" />
+      </label>
+      <button class="icon-btn" id="day-next" data-testid="day-next" aria-label="Día siguiente" ${date >= todayISO() ? "disabled" : ""}>→</button>
+      <button class="btn secondary day-today" id="day-today" data-testid="day-today">Hoy</button>
+      <button class="btn secondary" id="open-history" data-testid="open-history">Historial</button>
+    </div>
     ${
       sections.resumen || sections.macros || sections.imc
         ? `<section class="card calorie-hero">
@@ -812,7 +831,7 @@ function viewMore(): string {
     <div class="stack">
       <button class="btn secondary" data-go="profile" data-testid="go-profile">Perfil y meta</button>
       <button class="btn secondary" data-go="weights" data-testid="go-weights">Peso e historial</button>
-      <button class="btn secondary" data-go="history">Historial de comidas</button>
+      <button class="btn secondary" data-go="history" data-testid="go-history">Historial de comidas</button>
       <button class="btn secondary" data-go="recipe" data-testid="go-recipe">Nueva receta</button>
       <button class="btn secondary" data-go="custom">Alimento de etiqueta</button>
       <button class="btn secondary" data-go="appearance" data-testid="go-appearance">Apariencia</button>
@@ -942,12 +961,16 @@ function viewHistory(): string {
   return `
     <button class="btn ghost" data-back>← Volver</button>
     <h1 class="brand">Historial</h1>
+    <p class="subtle">Toca un día para abrirlo. Ahí ves lo que registraste y puedes corregirlo.</p>
     ${
       days.length
         ? days
             .map((day) => {
               const total = dayTotals(day);
-              return `<button class="food" data-day="${day}"><div class="history-day"><b>${day}</b><span>${Math.round(total.kcal)} kcal</span></div></button>`;
+              return `<button class="food" data-day="${escapeHtml(day)}" data-testid="history-${escapeHtml(day)}">
+                <div class="history-day"><b>${escapeHtml(dayLabel(day))}</b><span>${Math.round(total.kcal)} kcal</span></div>
+                <small>Proteína ${formatMacro(total.protein)} · Carbos ${formatMacro(total.carbs)} · Grasa ${formatMacro(total.fat)}</small>
+              </button>`;
             })
             .join("")
         : `<p class="subtle">Todavía no hay días guardados.</p>`
@@ -1125,6 +1148,15 @@ function viewSettings(): string {
     <p class="subtle">El mínimo seguro de esta app es ${floor} kcal.</p>
     <button class="btn" id="save-goal">Guardar meta</button>
     <section class="card card-gap-lg">
+      <h2>Bloqueo</h2>
+      <label class="check"><input id="keep-open" data-testid="keep-open" type="checkbox" ${sessionPrefs.keepOpen ? "checked" : ""} /> Mantener sesión abierta en este dispositivo</label>
+      <p class="subtle">Si está activo, al reabrir la app entras sin el PIN. Los datos siguen cifrados y el PIN no se guarda. Bloquear ahora sí pide el PIN la próxima vez. Una copia restaurada en otro teléfono sigue pidiendo el PIN o la frase.</p>
+      <label for="auto-lock">Bloquear después de</label>
+      <select id="auto-lock" data-testid="auto-lock" ${sessionPrefs.keepOpen ? "disabled" : ""}>
+        ${AUTO_LOCK_CHOICES.map((ms) => `<option value="${ms}" ${sessionPrefs.autoLockMs === ms ? "selected" : ""}>${ms / 60_000} ${ms === 60_000 ? "minuto" : "minutos"}</option>`).join("")}
+      </select>
+    </section>
+    <section class="card card-gap-lg">
       <h2>Clave para la foto</h2>
       <p class="subtle">La clave se guarda cifrada solo en este teléfono. Se usa para nombrar el plato, leer una etiqueta o estimar un alimento. La clave no sale en la copia de seguridad.</p>
       <ol class="steps">
@@ -1165,7 +1197,7 @@ function viewSettings(): string {
     </section>
     <section class="card">
       <h2>Instalar en el teléfono</h2>
-      <p><b>iPhone:</b> abre esta página en Safari, toca Compartir y luego “Agregar a pantalla de inicio”.</p>
+      <p><b>iPhone:</b> abre esta página en Safari, toca Compartir y luego “Agregar a pantalla de inicio”. En iPhone, la app del ícono guarda sus datos aparte de Safari. Usa siempre el mismo ícono para ver el mismo registro.</p>
       <p><b>Android:</b> abre esta página en Chrome, toca el menú y luego “Instalar aplicación” o “Agregar a la pantalla principal”.</p>
     </section>
   `;
@@ -1238,8 +1270,10 @@ function bindGate(): void {
       savePin.disabled = true;
       try {
         await setupVault(pin, legacy);
+        sessionPrefs = await readSessionPrefs();
         legacy = null;
         gate = "profile";
+        armLock();
         render();
       } catch (err) {
         if (error) error.textContent = err instanceof Error ? err.message : "No se pudo guardar el PIN.";
@@ -1266,6 +1300,7 @@ function bindGate(): void {
       if (!file) return;
       try {
         await importEncryptedBackup(await file.text(), pin);
+        sessionPrefs = await readSessionPrefs();
         gate = state().profile ? "app" : "profile";
         screen = { name: "tab", tab: "hoy" };
         syncAppearance();
@@ -1290,6 +1325,7 @@ function bindGate(): void {
       unlock.disabled = true;
       try {
         await unlockSession(pin);
+        sessionPrefs = await readSessionPrefs();
         lockMessage = "";
         gate = state().profile ? "app" : "profile";
         syncAppearance();
@@ -1458,7 +1494,36 @@ function bind(): void {
   const day = app.querySelector<HTMLInputElement>("#day");
   if (day) {
     day.onchange = () => {
-      date = day.value;
+      date = day.value && day.value <= todayISO() ? day.value : todayISO();
+      render();
+    };
+  }
+  const dayPrev = app.querySelector<HTMLButtonElement>("#day-prev");
+  if (dayPrev) {
+    dayPrev.onclick = () => {
+      date = shiftISO(date, -1);
+      render();
+    };
+  }
+  const dayNext = app.querySelector<HTMLButtonElement>("#day-next");
+  if (dayNext) {
+    dayNext.onclick = () => {
+      const next = shiftISO(date, 1);
+      date = next > todayISO() ? todayISO() : next;
+      render();
+    };
+  }
+  const dayToday = app.querySelector<HTMLButtonElement>("#day-today");
+  if (dayToday) {
+    dayToday.onclick = () => {
+      date = todayISO();
+      render();
+    };
+  }
+  const openHistory = app.querySelector<HTMLButtonElement>("#open-history");
+  if (openHistory) {
+    openHistory.onclick = () => {
+      screen = { name: "history" };
       render();
     };
   }
@@ -1547,7 +1612,11 @@ function bind(): void {
   bindBarcodeLookup();
 
   const lockNow = app.querySelector<HTMLButtonElement>("#lock-now");
-  if (lockNow) lockNow.onclick = () => lockNowFn("Bloqueaste la app.");
+  if (lockNow) {
+    lockNow.onclick = () => {
+      void lockAndForgetSession().then(() => lockNowFn("Bloqueaste la app."));
+    };
+  }
 
   app.querySelectorAll<HTMLButtonElement>("[data-day]").forEach((button) => {
     button.onclick = () => {
@@ -2314,6 +2383,30 @@ function bindSettings(): void {
       location.reload();
     };
   }
+  const keepOpen = app.querySelector<HTMLInputElement>("#keep-open");
+  if (keepOpen) {
+    keepOpen.onchange = async () => {
+      sessionPrefs = { ...sessionPrefs, keepOpen: keepOpen.checked };
+      await writeSessionPrefs(sessionPrefs);
+      if (sessionPrefs.keepOpen) await rememberOpenSession();
+      else await forgetOpenSession();
+      flash = sessionPrefs.keepOpen
+        ? "La sesión quedará abierta en este dispositivo."
+        : "La próxima vez la app pedirá el PIN.";
+      render();
+      restartAutoLock();
+    };
+  }
+  const autoLock = app.querySelector<HTMLSelectElement>("#auto-lock");
+  if (autoLock) {
+    autoLock.onchange = async () => {
+      sessionPrefs = { ...sessionPrefs, autoLockMs: Number(autoLock.value) };
+      await writeSessionPrefs(sessionPrefs);
+      flash = "Tiempo de bloqueo guardado.";
+      render();
+      restartAutoLock();
+    };
+  }
 }
 
 function bindWeights(): void {
@@ -2425,10 +2518,17 @@ async function attachBarcode(): Promise<void> {
   }
 }
 
+function dayLabel(iso: string): string {
+  if (iso === todayISO()) return "Hoy";
+  const [year, month, day] = iso.split("-").map(Number);
+  return new Intl.DateTimeFormat("es-CO", { weekday: "short", day: "numeric", month: "short" }).format(new Date(year, month - 1, day));
+}
+
 function lockNowFn(message: string): void {
   pickingPhoto = false;
   window.clearTimeout(photoPickClearTimer);
   window.clearTimeout(hiddenTimer);
+  window.clearTimeout(idleTimer);
   releaseCamera();
   lockSession();
   lockMessage = message;
@@ -2437,26 +2537,39 @@ function lockNowFn(message: string): void {
   render();
 }
 
+function autoLockDelay(): number {
+  return sessionPrefs.autoLockMs;
+}
+
+let bumpLock = () => {};
+
+function restartAutoLock(): void {
+  bumpLock();
+}
+
 function armLock(): void {
   if (lockArmed) return;
   lockArmed = true;
   const bump = () => {
     window.clearTimeout(idleTimer);
+    if (sessionPrefs.keepOpen) return;
     idleTimer = window.setTimeout(() => {
-      if (!isUnlocked()) return;
+      if (!isUnlocked() || sessionPrefs.keepOpen) return;
       if (holdAutoLock()) {
         bump();
         return;
       }
-      lockNowFn("La app se bloqueó por inactividad.");
-    }, IDLE_MS);
+      void lockAndForgetSession().then(() => lockNowFn("La app se bloqueó por inactividad."));
+    }, autoLockDelay());
   };
+  bumpLock = bump;
   window.addEventListener("pointerdown", bump);
   window.addEventListener("keydown", bump);
   bump();
   document.addEventListener("visibilitychange", () => {
     if (document.hidden && isUnlocked()) {
-      scheduleHiddenLock();
+      void flushVault();
+      if (!sessionPrefs.keepOpen) scheduleHiddenLock();
       return;
     }
     window.clearTimeout(hiddenTimer);
@@ -2467,6 +2580,9 @@ function armLock(): void {
         if (pickingPhoto && !input?.files?.length) finishPhotoPick();
       }, 2000);
     }
+  });
+  window.addEventListener("pagehide", () => {
+    void flushVault();
   });
 }
 
@@ -2487,12 +2603,26 @@ async function boot(): Promise<void> {
   if ("serviceWorker" in navigator) {
     navigator.serviceWorker.register(appUrl("sw.js"), { scope: appBase() }).catch(() => undefined);
   }
+  await requestPersistentStorage();
+  const askPersist = () => {
+    if (persistAsked) return;
+    persistAsked = true;
+    void requestPersistentStorage();
+  };
+  window.addEventListener("pointerdown", askPersist, { once: true });
   const meta = await readVaultMeta();
   if (!meta) {
     legacy = await readLegacy();
     gate = "privacy";
   } else {
-    gate = "lock";
+    sessionPrefs = await readSessionPrefs();
+    if (await restoreOpenSession()) {
+      gate = state().profile ? "app" : "profile";
+      syncAppearance();
+      armLock();
+    } else {
+      gate = "lock";
+    }
   }
   render();
 }

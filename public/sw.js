@@ -1,4 +1,4 @@
-const CACHE = "mi-plato-v7";
+const CACHE = "mi-plato-v8";
 
 function scopeUrl(path) {
   return new URL(path, self.registration.scope).href;

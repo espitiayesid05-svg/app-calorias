@@ -4,7 +4,8 @@ Aplicación web para registrar comidas, calorías y macros. Está pensada para u
 
 ## Qué hace
 
-- Pide un PIN o una frase al empezar y cifra el registro, el perfil, el peso, las recetas y la clave de la foto.
+- Pide un PIN o una frase al empezar y cifra el registro, el perfil, el peso, las recetas y la clave de la foto. Por defecto mantiene la sesión abierta en ese dispositivo: al reabrir entras sin el PIN, y los datos siguen cifrados. El PIN no se guarda. Puedes apagarlo o elegir el tiempo de bloqueo en Ajustes. Bloquear ahora pide el PIN la próxima vez.
+- En Hoy puedes pasar al día anterior o siguiente, volver a Hoy y abrir el historial. El historial lista cada día con kcal, proteína, carbohidratos y grasa.
 - Busca alimentos de la base incluida y calcula kcal, proteína, carbohidratos y grasa según los gramos.
 - Incluye recetas de referencia de platos colombianos, armadas con ingredientes USDA. Puedes cambiar ingredientes y gramos. No son un análisis de laboratorio del plato.
 - Distingue crudo y cocido cuando la fuente lo trae por separado.
@@ -27,6 +28,8 @@ Aplicación web para registrar comidas, calorías y macros. Está pensada para u
 El aviso de privacidad aparece antes de usar la app. La foto solo se envía a Google después de un permiso explícito. En el nivel gratuito, Google indica que ese contenido puede usarse para mejorar sus productos. El peso, el perfil y el historial no se envían.
 
 Si olvidas el PIN o la frase, los datos no se pueden recuperar.
+
+La app pide al navegador que no borre el almacenamiento. En iPhone, Safari y la app agregada a la pantalla de inicio no comparten el mismo registro: usa siempre el mismo ícono.
 
 ## Fuentes de los números
 

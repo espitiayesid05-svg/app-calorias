@@ -1,4 +1,17 @@
-import { createVault, deriveKey, open, seal, unlockVault, type SealedBlob, type VaultMeta } from "./crypto";
+import {
+  createDeviceWrapKey,
+  createVault,
+  deriveKey,
+  importVaultKey,
+  open,
+  seal,
+  unlockVault,
+  unlockVaultExtractable,
+  unwrapVaultKey,
+  wrapVaultKey,
+  type SealedBlob,
+  type VaultMeta,
+} from "./crypto";
 import { clearFailures, type LockoutState } from "./lockout";
 import type { Profile, WeightLog } from "./profile";
 import { DEFAULT_SETTINGS, type CustomFood, type EncryptedBackup, type LogEntry, type Recipe, type Settings } from "./types";
@@ -33,8 +46,28 @@ export interface LegacySnapshot {
 }
 
 let sessionKey: CryptoKey | null = null;
+let wrapSource: CryptoKey | null = null;
 let memory: VaultState = emptyState();
 let dbPromise: Promise<IDBDatabase> | null = null;
+
+export interface SessionPrefs {
+  keepOpen: boolean;
+  autoLockMs: number;
+}
+
+export const DEFAULT_SESSION_PREFS: SessionPrefs = { keepOpen: true, autoLockMs: 5 * 60_000 };
+export const AUTO_LOCK_CHOICES = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000] as const;
+
+export function sanitizeSessionPrefs(value: unknown): SessionPrefs {
+  const input = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const autoLockMs = AUTO_LOCK_CHOICES.includes(input.autoLockMs as (typeof AUTO_LOCK_CHOICES)[number])
+    ? (input.autoLockMs as number)
+    : DEFAULT_SESSION_PREFS.autoLockMs;
+  return {
+    keepOpen: input.keepOpen !== false,
+    autoLockMs,
+  };
+}
 
 function emptyState(): VaultState {
   return {
@@ -106,6 +139,31 @@ async function vaultPut(key: string, value: unknown): Promise<void> {
   const tx = db.transaction("vault", "readwrite");
   tx.objectStore("vault").put(value, key);
   await txDone(tx);
+}
+
+async function vaultDelete(key: string): Promise<void> {
+  const db = await openDb();
+  const tx = db.transaction("vault", "readwrite");
+  tx.objectStore("vault").delete(key);
+  await txDone(tx);
+}
+
+export async function requestPersistentStorage(): Promise<boolean> {
+  try {
+    if (!navigator.storage?.persist) return false;
+    if (await navigator.storage.persisted?.()) return true;
+    return await navigator.storage.persist();
+  } catch {
+    return false;
+  }
+}
+
+export async function readSessionPrefs(): Promise<SessionPrefs> {
+  return sanitizeSessionPrefs(await vaultGet("session-prefs"));
+}
+
+export async function writeSessionPrefs(prefs: SessionPrefs): Promise<void> {
+  await vaultPut("session-prefs", sanitizeSessionPrefs(prefs));
 }
 
 async function legacyGetAll<T>(store: string): Promise<T[]> {
@@ -203,9 +261,76 @@ async function persist(): Promise<void> {
   await vaultPut("state", blob);
 }
 
+export async function flushVault(): Promise<void> {
+  if (!sessionKey) return;
+  await persist();
+}
+
+async function openWithKey(key: CryptoKey): Promise<void> {
+  const blob = await vaultGet<SealedBlob>("state");
+  sessionKey = key;
+  memory = blob ? normalizeState(await open<VaultState>(key, blob)) : emptyState();
+}
+
+async function deviceKey(): Promise<CryptoKey> {
+  const existing = await vaultGet<CryptoKey>("device-key");
+  if (existing) return existing;
+  const created = await createDeviceWrapKey();
+  await vaultPut("device-key", created);
+  return created;
+}
+
+export async function rememberOpenSession(): Promise<void> {
+  try {
+    const prefs = await readSessionPrefs();
+    if (!prefs.keepOpen || !wrapSource) {
+      await vaultDelete("session-wrap");
+      return;
+    }
+    const wrapped = await wrapVaultKey(wrapSource, await deviceKey());
+    await vaultPut("session-wrap", wrapped);
+  } catch {
+    await vaultDelete("session-wrap").catch(() => undefined);
+  }
+}
+
+export async function forgetOpenSession(): Promise<void> {
+  await vaultDelete("session-wrap");
+}
+
+export async function restoreOpenSession(): Promise<boolean> {
+  const prefs = await readSessionPrefs();
+  if (!prefs.keepOpen) return false;
+  const key = await vaultGet<CryptoKey>("device-key");
+  const wrapped = await vaultGet<SealedBlob>("session-wrap");
+  if (!key || !wrapped) return false;
+  try {
+    const vaultKey = await unwrapVaultKey(wrapped, key);
+    const meta = await readVaultMeta();
+    if (!meta) return false;
+    const check = await open<{ ok?: boolean; app?: string }>(vaultKey, meta.verifier);
+    if (!check.ok || check.app !== "mi-plato") return false;
+    await openWithKey(vaultKey);
+    return true;
+  } catch {
+    sessionKey = null;
+    memory = emptyState();
+    return false;
+  }
+}
+
+async function adoptUnlockedKey(extractable: CryptoKey): Promise<void> {
+  const raw = await crypto.subtle.exportKey("raw", extractable);
+  wrapSource = extractable;
+  await openWithKey(await importVaultKey(raw));
+  await rememberOpenSession();
+  await requestPersistentStorage();
+}
+
 export async function setupVault(secret: string, legacy?: LegacySnapshot | null): Promise<void> {
   const created = await createVault(secret);
   sessionKey = created.key;
+  wrapSource = await unlockVaultExtractable(secret, created.meta);
   memory = emptyState();
   if (legacy) {
     memory = normalizeState({
@@ -216,7 +341,10 @@ export async function setupVault(secret: string, legacy?: LegacySnapshot | null)
     });
   }
   await vaultPut("meta", created.meta);
+  await writeSessionPrefs(DEFAULT_SESSION_PREFS);
   await persist();
+  await rememberOpenSession();
+  await requestPersistentStorage();
   await writeLockout(clearFailures());
   await clearLegacy();
 }
@@ -224,16 +352,20 @@ export async function setupVault(secret: string, legacy?: LegacySnapshot | null)
 export async function unlockSession(secret: string): Promise<void> {
   const meta = await readVaultMeta();
   if (!meta) throw new Error("Todavía no hay un PIN guardado.");
-  const key = await unlockVault(secret, meta);
-  const blob = await vaultGet<SealedBlob>("state");
-  sessionKey = key;
-  memory = blob ? normalizeState(await open<VaultState>(key, blob)) : emptyState();
+  const extractable = await unlockVaultExtractable(secret, meta);
+  await adoptUnlockedKey(extractable);
   await writeLockout(clearFailures());
 }
 
 export function lockSession(): void {
   sessionKey = null;
+  wrapSource = null;
   memory = emptyState();
+}
+
+export async function lockAndForgetSession(): Promise<void> {
+  lockSession();
+  await forgetOpenSession();
 }
 
 export async function saveState(next: VaultState): Promise<void> {
@@ -320,7 +452,13 @@ export async function importEncryptedBackup(raw: string, secret: string): Promis
     profile: validateProfile(payload.profile),
     weights: validateWeights(payload.weights),
   });
+  if (!wrapSource) {
+    const meta = await readVaultMeta();
+    if (meta) wrapSource = await unlockVaultExtractable(secret, meta);
+  }
   await persist();
+  await rememberOpenSession();
+  await requestPersistentStorage();
 }
 
 export function uid(): string {
@@ -332,4 +470,9 @@ export function todayISO(date = new Date()): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
   return `${year}-${month}-${day}`;
+}
+
+export function shiftISO(iso: string, days: number): string {
+  const [year, month, day] = iso.split("-").map(Number);
+  return todayISO(new Date(year, month - 1, day + days));
 }

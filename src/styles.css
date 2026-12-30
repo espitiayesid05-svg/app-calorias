@@ -72,6 +72,17 @@ h2 { font-family: var(--font); }
   background: rgba(4, 10, 28, 0.62);
 }
 .brand-logo { width: min(240px, 100%); max-width: 100%; height: auto; display: block; filter: drop-shadow(0 0 8px rgba(0, 0, 0, 0.55)); }
+.day-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: end;
+  margin-bottom: 12px;
+}
+.day-nav .day-field { flex: 1 1 9rem; }
+.day-nav .day-today,
+.day-nav .btn.secondary { width: auto; }
+.day-nav .icon-btn { width: 48px; height: 48px; }
 .day-field {
   display: flex;
   flex-direction: column;
@@ -245,6 +256,7 @@ input[type="range"] { padding: 0; }
 ol.steps { padding-left: 18px; color: var(--ink); line-height: 1.45; }
 a { color: var(--accent-dark); }
 .history-day { display: flex; justify-content: space-between; width: 100%; }
+.food small { display: block; color: var(--muted); margin-top: 4px; }
 .check { display: flex; gap: 8px; align-items: flex-start; font-weight: 500; }
 .check input { width: auto; margin-top: 3px; }
 .privacy p { line-height: 1.45; }
